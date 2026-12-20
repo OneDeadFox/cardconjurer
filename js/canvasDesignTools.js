@@ -79,6 +79,46 @@
 		if(area.kind==='frame')window.ClassLevels?.mountImageControls(document.querySelector('#canvas-element-editor'),area.target);
 		document.querySelector('#canvas-element-editor').classList.add('opened'); return true;
 	}
+	// A custom textbox can be promoted to a typed CSV field without changing
+	// its geometry, formatting, content, or position in the text field list.
+	function standardTextKey(label) {
+		var normalized=String(label||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'');
+		var aliases={title:'title',cardtitle:'title',cardname:'title',manacost:'mana',mana:'mana',
+			type:'type',typeline:'type',cardtype:'type',cardtypeline:'type',
+			pt:'pt',powertoughness:'pt',powerandtoughness:'pt',rules:'rules',rulestext:'rules',
+			loyalty:'loyalty',defense:'defense',defence:'defense'};
+		var secondary=normalized.endsWith('2'),base=secondary?normalized.slice(0,-1):normalized;
+		var role=Object.prototype.hasOwnProperty.call(aliases,base)?aliases[base]:'';
+		return secondary?(['title','mana','type','pt','rules'].includes(role)?role+'2':''):role;
+	}
+	function renameTextField(data,key,name) {
+		var field=data.text?.[key];
+		if(!field)return {key,error:'The selected text field no longer exists.'};
+		var desired=standardTextKey(name);
+		// Keep established standard, dungeon and other specialized keys stable.
+		// General custom fields use canonical keys when assigned a standard role.
+		var next=field.customField&&key.startsWith('custom-text-')&&desired?desired:key;
+		var defaults=data.designDefaults;
+		if(next!==key&&(data.text[next]||(defaults?.text?.[key]&&defaults.text[next])))return {key,error:'A standard text field named "'+name+'" already exists. Remove or edit that field instead.'};
+		function updateFields(fields){
+			if(!fields?.[key])return fields;
+			var current=fields[key];current.name=name;current.csvFieldLabel=name;
+			if(next===key)return fields;
+			current.standardRole=next.replace(/2$/,'');
+			if(next==='mana'||next==='mana2')current.manaCost=true;
+			return Object.fromEntries(Object.entries(fields).map(([k,v])=>[k===key?next:k,v]));
+		}
+		data.text=updateFields(data.text);
+		if(defaults?.text?.[key])defaults.text=updateFields(defaults.text);
+		if(next!==key){
+			for(var state of [data,defaults]){
+				if(!state)continue;
+				for(var range of state.rulesRanges||[])for(var module of range.modules||[])for(var entry of module.elements||[])if(entry.kind==='text'&&entry.key===key)entry.key=next;
+				for(var room of state.dungeonModules||[])if(room.textKey===key)room.textKey=next;
+			}
+		}
+		return {key:next};
+	}
 	function applyEditor(event) {
 		if(!editorArea||!event?.target)return;
 		var id=event.target.id,range=editorArea.kind==='rulesRange'?rangeFor(editorArea):null,target=boundsFor(editorArea);
@@ -96,7 +136,15 @@
 		if(id==='canvas-element-name'){
 			var name=event.target.value.trim();if(!name)return;
 			if(range){range.name=name;RulesRange.refresh();}
-			else{editorArea.target.name=name;editorArea.target.csvFieldLabel=name;if(editorArea.kind==='text'){var textIndex=Object.keys(card.text).indexOf(editorArea.key),option=document.querySelector('#text-options')?.children[textIndex];if(option)option.textContent=name;}else{var frameIndex=card.frames.indexOf(editorArea.target),heading=document.querySelector('#frame-list')?.children[frameIndex]?.querySelector('h4');if(heading)heading.textContent=name;}}
+			else if(editorArea.kind==='text'){
+				var renamed=renameTextField(card,editorArea.key,name);
+				if(renamed.error){input('name',editorArea.target.name||editorArea.key);alert(renamed.error);return;}
+				editorArea.key=renamed.key;editorArea.target=card.text[renamed.key];
+				var textIndex=Object.keys(card.text).indexOf(editorArea.key),option=document.querySelector('#text-options')?.children[textIndex];
+				if(option)option.textContent=name;
+				window.RulesRange?.refreshElements();refreshTextStyle(editorArea.key);
+				window.CSVImporter?.refreshTextFields();drawTextBuffer();drawCard();
+			}else{editorArea.target.name=name;editorArea.target.csvFieldLabel=name;var frameIndex=card.frames.indexOf(editorArea.target),heading=document.querySelector('#frame-list')?.children[frameIndex]?.querySelector('h4');if(heading)heading.textContent=name;}
 			return;
 		}
 		if(id==='canvas-element-rotation'){(range||editorArea.target).rotation=Number(event.target.value)||0;drawCard();return;}
@@ -158,5 +206,5 @@
 	}
 	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',buildUI);
 	else buildUI();
-	window.CanvasDesignTools={openEditor:openEditor,closeEditor:closeEditor,choose:choose,suspend:suspend,resume:resume,editsFrame:frame=>editorArea?.kind==='frame'&&editorArea.target===frame};
+	window.CanvasDesignTools={standardTextKey:standardTextKey,renameTextField:renameTextField,openEditor:openEditor,closeEditor:closeEditor,choose:choose,suspend:suspend,resume:resume,editsFrame:frame=>editorArea?.kind==='frame'&&editorArea.target===frame};
 })();

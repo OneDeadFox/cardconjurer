@@ -640,13 +640,24 @@
 	}
 
 	function setTextbox(cardData, key, value, warnings) {
-		if (!cardData.text || !cardData.text[key]) {
+		var field=cardData.text?.[key];
+		if(!field && window.CanvasDesignTools?.standardTextKey){
+			// Legacy projects may already have renamed custom labels but still
+			// carry generated keys. Only bind a unique recognized custom field.
+			var matches=Object.entries(cardData.text||{}).filter(([candidate,text])=>candidate.startsWith('custom-text-')&&text.customField&&CanvasDesignTools.standardTextKey(text.csvFieldLabel||text.name)===key);
+			if(matches.length===1)field=matches[0][1];
+			else if(matches.length>1){
+				if(String(value||'').trim())warnings.push('Multiple custom fields match standard text field "'+key+'"; assign one standard field.');
+				return;
+			}
+		}
+		if (!field) {
 			if (String(value || '').trim()) {
 				warnings.push('The selected template does not contain the text field "' + key + '".');
 			}
 			return;
 		}
-		cardData.text[key].text = value;
+		field.text = value;
 	}
 
 	function numberedAbilityFieldIndex(key, textbox) {
