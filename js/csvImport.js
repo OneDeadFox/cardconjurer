@@ -72,7 +72,7 @@
 			label: 'Alternate face',
 			fields: [
 				['field:altName', 'Alt Name'],
-				['field:altTemplate', 'Alt Saved Frame Project (Template)'],
+				['field:altTemplate', 'Alt Template (stock or saved project)'],
 				['field:altOrientation', 'Alt Card Orientation'],
 				...['supertype1','supertype2','supertype3','cardType1','cardType2','cardType3','subtype1','subtype2','subtype3'].map(key=>['field:alt'+key[0].toUpperCase()+key.slice(1),'Alt '+key]),
 				['field:altColor', 'Alt Color'],
@@ -103,7 +103,7 @@
 				['field:frameType', 'Frame Type'],
 				['field:frameVariant', 'Frame Variant'],
 				['field:orientation', 'Card Orientation'],
-				['field:template', 'Saved Frame Project (Template)']
+				['field:template', 'Template (stock or saved project)']
 			]
 		}
 	];
@@ -406,6 +406,35 @@
 			rows: rows,
 			errors: errors
 		};
+	}
+
+	// Template columns accept the stock categories as well as saved project names.
+	function stockTemplate(value) {
+		var key = String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
+		var aliases = {
+			regular: {frameType:'Regular'},
+			regularlands: {frameType:'Regular Lands'},
+			landregular: {frameType:'Regular Lands'},
+			landregularbasic: {frameType:'Regular Lands',frameVariant:'Basic'},
+			regularlandbasic: {frameType:'Regular Lands',frameVariant:'Basic'},
+			modalregular: {frameType:'Modal Regular'},
+			modalregularfront: {frameType:'Modal Regular',face:'front'},
+			modalregularback: {frameType:'Modal Regular',face:'back'}
+		};
+		return Object.prototype.hasOwnProperty.call(aliases,key) ? aliases[key] : null;
+	}
+
+	function savedTemplateName(value) {
+		var requested = String(value || '').trim().toLowerCase();
+		var projects = savedFrameProjects();
+		var exact = projects.find(project => String(project.name || '').trim().toLowerCase() === requested);
+		if (exact) return exact.name;
+		// Embark is a saved custom template, not a stock layout.
+		if (requested === 'embark' || requested === 'embark template') {
+			var matches = projects.filter(project => ['embark','embark template'].includes(String(project.name || '').trim().toLowerCase()));
+			if (matches.length === 1) return matches[0].name;
+		}
+		return '';
 	}
 
 	function savedFrameProjects() {
@@ -723,9 +752,6 @@
 		var altTemplateIndex = getMappedColumn('field:altTemplate');
 		var frameTypeIndex = getMappedColumn('field:frameType');
 		var frameVariantIndex = getMappedColumn('field:frameVariant');
-		var projectNames = savedFrameProjects().map(function (project) {
-			return String(project.name || '').trim().toLowerCase();
-		});
 
 		state.rows.forEach(function (row, index) {
 			var transform = transformIndex === -1 ? false : parseBoolean(row[transformIndex]);
@@ -733,7 +759,9 @@
 			var templateName = templateIndex === -1 ? '' : String(row[templateIndex] || '').trim();
 			var altTemplateName=altTemplateIndex===-1?'':String(row[altTemplateIndex]||'').trim();
 			if(altTemplateName&&!transform)errors.push('Row '+(index+2)+' requires Transform = TRUE to use Alt Template.');
-			if(altTemplateName&&!projectNames.includes(altTemplateName.toLowerCase()))errors.push('Row '+(index+2)+' names an unknown alternate frame project: '+altTemplateName+'.');
+			var altStock = stockTemplate(altTemplateName);
+			if (altStock && altStock.face === 'front') errors.push('Row '+(index+2)+' uses a front-only template on the back face.');
+			if(altTemplateName&&!altStock&&!savedTemplateName(altTemplateName))errors.push('Row '+(index+2)+' names an unknown alternate frame project: '+altTemplateName+'. Load or save the project in Frame Designer first.');
 			var frameType = frameTypeIndex === -1 ? '' : String(row[frameTypeIndex] || '').trim();
 			var frameVariant = frameVariantIndex === -1 ? '' : String(row[frameVariantIndex] || '').trim();
 
@@ -749,8 +777,10 @@
 			if (templateName && (frameType || frameVariant)) {
 				errors.push('Row ' + (index + 2) + ' cannot use both a saved Template and Frame Type/Variant.');
 			}
-			if (templateName && projectNames.indexOf(templateName.toLowerCase()) === -1) {
-				errors.push('Row ' + (index + 2) + ' names an unknown saved frame project: "' + templateName + '".');
+			var stock = stockTemplate(templateName);
+			if (stock && stock.face === 'back') errors.push('Row '+(index+2)+' uses a back-only template on the front face.');
+			if (templateName && !stock && !savedTemplateName(templateName)) {
+				errors.push('Row ' + (index + 2) + ' names an unknown saved frame project: "' + templateName + '". Load or save it in Frame Designer first.');
 			}
 		});
 
@@ -868,6 +898,8 @@
 	});
 
 	window.CSVImporter = {
+		stockTemplate: stockTemplate,
+		savedTemplateName: savedTemplateName,
 		loadFile: loadFile,
 		refreshTextFields: refreshTextFields,
 		getValidationErrors: function () {

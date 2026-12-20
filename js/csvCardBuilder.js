@@ -247,12 +247,22 @@
 		return resolvedFrameType;
 	}
 
+	function basicLandSymbol(typeLine, name) {
+		var line = String(typeLine || '');
+		if (!/\bbasic\b/i.test(line) || !/\bland\b/i.test(line)) return '';
+		var symbols = {plains:'W', island:'U', swamp:'B', mountain:'R', forest:'G'};
+		var types = line.split(/[—–]/).slice(1).join(' ') || line;
+		var matches = Object.keys(symbols).filter(type => new RegExp('\\b'+type+'\\b','i').test(types));
+		if (matches.length === 1) return symbols[matches[0]];
+		if (!matches.length && String(name || '').trim().toLowerCase() === 'wastes') return 'C';
+		return '';
+	}
+
 	function landFrameColors(fields, typeLine, rules) {
+		var basic = basicLandSymbol(typeLine, fields.name);
+		if (basic) return basic === 'C' ? [] : [basic];
 		var explicit = parseFrameColors(fields.color, fields.colorIdentity, '');
 		if (explicit.length) return explicit;
-		var basic = {plains:'W', island:'U', swamp:'B', mountain:'R', forest:'G'};
-		var basicMatch = String(typeLine).match(/\bbasic\s+land\b.*?\b(plains|island|swamp|mountain|forest)\b/i);
-		if (basicMatch) return [basic[basicMatch[1].toLowerCase()]];
 		var found = [];
 		String(rules || '').split(/\{(?:old)?flavor\}/i)[0].split(/[.\n]/).forEach(function(line) {
 			var add = line.match(/\badd\b(.*)/i);
@@ -286,8 +296,18 @@
 			frames.unshift(makeM15FrameByLetter(crownColor,'Crown'));
 			if (colors.length === 2) frames.unshift(makeM15FrameByLetter(colors[1],'Crown',true));
 		}
-		if (/\bbasic\s+land\b/i.test(typeLine) && colors.length === 1) {
-			frames.unshift({name:'Basic Land Watermark',src:'/img/frames/m15/basics/'+colors[0].toLowerCase()+'.png',masks:[],bounds:{x:0.3267,y:0.6491,width:0.3474,height:0.2496}});
+		var symbol = basicLandSymbol(typeLine, result.fields.name);
+		if (symbol && !String(card.text.rules?.text || '').trim()) {
+			var rules = card.text.rules;
+			var bounds = {x:0.3267,y:0.6491,width:0.3474,height:0.2496};
+			if (rules && [rules.x,rules.y,rules.width,rules.height].every(Number.isFinite)) {
+				var factor = Math.min(rules.width / bounds.width, rules.height / bounds.height, 1);
+				bounds.width *= factor;
+				bounds.height *= factor;
+				bounds.x = rules.x + (rules.width - bounds.width)/2;
+				bounds.y = rules.y + (rules.height - bounds.height)/2;
+			}
+			frames.unshift({name:'Basic Land Watermark',src:'/img/frames/m15/basics/'+symbol.toLowerCase()+'.png',masks:[],bounds:bounds});
 		}
 		await restoreCapturedFrames(frames);
 		result.card.csvImport.resolvedFrameType='Regular Lands';
@@ -789,6 +809,21 @@
 		}
 	}
 
+	function resolvePrimaryTemplate(fields) {
+		var name = String(fields.template || '').trim();
+		var stock = CSVImporter.stockTemplate(name);
+		if (stock) {
+			if (stock.face === 'back') throw Error('Modal Regular Back belongs in Alt Template.');
+			if (String((fields.frameType || '') + (fields.frameVariant || '')).trim()) throw Error('Template cannot be combined with Frame Type/Variant.');
+			fields.frameType = stock.frameType;
+			fields.frameVariant = stock.frameVariant || '';
+			fields.template = '';
+		} else if (name) {
+			fields.template = CSVImporter.savedTemplateName(name) || name;
+		}
+		return fields;
+	}
+
 	function alternateFaceFields(fields) {
 		var alternate = Object.assign({}, fields);
 		alternate.name = fields.altName || fields.name || '';
@@ -798,7 +833,20 @@
 		var altTypes={};for(const key of ['supertype1','supertype2','supertype3','cardType1','cardType2','cardType3','subtype1','subtype2','subtype3']){var altKey='alt'+key[0].toUpperCase()+key.slice(1);if(hasOwn(fields,altKey))altTypes[key]=fields[altKey];delete alternate[key];}
 		alternate.typeLine=hasOwn(fields,'altTypeLine')?fields.altTypeLine:Object.keys(altTypes).length?assembleTypeLine(altTypes):fields.typeLine||'';
 		alternate.template=fields.altTemplate||fields.template||'';
-		if(fields.altTemplate){delete alternate.frameType;delete alternate.frameVariant;alternate.orientation=fields.altOrientation||'';}else if(hasOwn(fields,'altOrientation'))alternate.orientation=fields.altOrientation;
+		if (fields.altTemplate) {
+			var stock = CSVImporter.stockTemplate(fields.altTemplate);
+			if (stock) {
+				if (stock.face === 'front') throw Error('Modal Regular Front belongs in Template.');
+				alternate.template = '';
+				alternate.frameType = stock.frameType;
+				alternate.frameVariant = stock.frameVariant || '';
+			} else {
+				alternate.template = CSVImporter.savedTemplateName(fields.altTemplate) || fields.altTemplate;
+				delete alternate.frameType;
+				delete alternate.frameVariant;
+			}
+			alternate.orientation = fields.altOrientation || '';
+		} else if (hasOwn(fields,'altOrientation')) alternate.orientation=fields.altOrientation;
 		alternate.ability1 = fields.altAbility1 || '';
 		alternate.ability2 = fields.altAbility2 || '';
 		alternate.ability3 = fields.altAbility3 || '';
@@ -833,6 +881,14 @@
 	function buildCard(rowIndex) {
 		var csvState = CSVImporter.getState();
 		var mapped = collectMappedRow(csvState, rowIndex);
+		resolvePrimaryTemplate(mapped.fields);
+		// The production spreadsheet uses Ability 2 for an ordinary modal DFC's back rules,
+		// while custom Stage and Embark layouts retain their numbered ability fields.
+		if (parseBoolean(mapped.fields.transform) && requestedFramePack(mapped.fields,'modalregular') &&
+			!String(mapped.fields.altAbility1 || '').trim() && String(mapped.fields.ability2 || '').trim()) {
+			mapped.fields.altAbility1 = mapped.fields.ability2;
+			delete mapped.fields.ability2;
+		}
 		var requestedTemplate = String(mapped.fields.template || '').trim();
 		if(String(mapped.fields.altTemplate||'').trim()&&!parseBoolean(mapped.fields.transform))throw Error('Alt Template requires Transform = TRUE.');
 		var hasBuiltInFrameRequest = !!String((mapped.fields.frameType || '') + (mapped.fields.frameVariant || '')).trim();
