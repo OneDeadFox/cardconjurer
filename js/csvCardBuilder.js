@@ -40,6 +40,8 @@
 	var frameAliases = {
 		m15: 'M15Regular-1',
 		regular: 'M15Regular-1',
+		regularlands: 'M15Regular-1',
+		modalregular: 'M15Regular-1',
 		m15regular: 'M15Regular-1',
 		m15regular1: 'M15Regular-1',
 		m15accurate: 'M15RegularNew',
@@ -88,6 +90,11 @@
 		var variantKey = normalizeFrameValue(frameVariant);
 		var combinedKey = typeKey + variantKey;
 		return frameAliases[combinedKey] || frameAliases[typeKey] || frameAliases[variantKey] || '';
+	}
+
+	function requestedFramePack(fields, key) {
+		return normalizeFrameValue(fields.frameType) === key ||
+			normalizeFrameValue(fields.frameType) + normalizeFrameValue(fields.frameVariant) === key;
 	}
 
 	function parseFrameColors(colorValue, identityValue, manaCost) {
@@ -202,6 +209,7 @@
 			return 'Captured template';
 		}
 
+		if (requestedFramePack(fields, 'regularlands')) return applyRegularLandFrame(result);
 		var resolvedFrameType = resolveFrameType(fields.frameType, fields.frameVariant);
 		if (!resolvedFrameType) {
 			result.warnings.push('Frame Type "' + (fields.frameType || '') + '" with variant "' +
@@ -237,6 +245,54 @@
 		result.card.csvImport.resolvedFrameType = resolvedFrameType;
 		result.card.csvImport.frameColors = colors;
 		return resolvedFrameType;
+	}
+
+	function landFrameColors(fields, typeLine, rules) {
+		var explicit = parseFrameColors(fields.color, fields.colorIdentity, '');
+		if (explicit.length) return explicit;
+		var basic = {plains:'W', island:'U', swamp:'B', mountain:'R', forest:'G'};
+		var basicMatch = String(typeLine).match(/\bbasic\s+land\b.*?\b(plains|island|swamp|mountain|forest)\b/i);
+		if (basicMatch) return [basic[basicMatch[1].toLowerCase()]];
+		var found = [];
+		String(rules || '').split(/\{(?:old)?flavor\}/i)[0].split(/[.\n]/).forEach(function(line) {
+			var add = line.match(/\badd\b(.*)/i);
+			if (!add) return;
+			if (/any (?:one )?colou?r/i.test(add[1])) found.push('W','U','B','R','G');
+			for (var match of add[1].matchAll(/\{([wubrg])\}/gi)) found.push(match[1].toUpperCase());
+		});
+		return [...new Set(found)];
+	}
+
+	async function applyRegularLandFrame(result) {
+		var typeLine = String(card.text.type?.text || '');
+		if (!/\bland\b/i.test(typeLine)) throw Error('Regular Lands requires a Land type line.');
+		var colors = landFrameColors(result.fields, typeLine, card.text.rules?.text);
+		var base = colors.length === 1 ? colors[0].toLowerCase() : colors.length ? 'm' : 'l';
+		function landLayer(letter, role, right) {
+			var masks = role ? [{name:role,src:'/img/frames/m15/regular/m15Mask'+role+'.png'}] : [];
+			if (right) masks.push({name:'Right Half',src:'/img/frames/maskRightHalf.png'});
+			return {name:letter.toUpperCase()+' Land '+(role || 'Frame'),src:'/img/frames/m15/regular/l'+letter+'.png',masks:masks};
+		}
+		var frames = [landLayer(base)];
+		if (colors.length === 2) {
+			['Pinline','Rules'].forEach(function(role) {
+				frames.unshift(landLayer(colors[0].toLowerCase(), role, false));
+				frames.unshift(landLayer(colors[1].toLowerCase(), role, true));
+			});
+		}
+		if (/\blegendary\b/i.test(typeLine) && typeof makeM15FrameByLetter === 'function') {
+			var crownColor = colors.length === 2 ? colors[0] : colors.length === 1 ? colors[0] : colors.length ? 'M' : 'L';
+			frames.unshift(makeM15FrameByLetter(crownColor,'Crown Border Cover'));
+			frames.unshift(makeM15FrameByLetter(crownColor,'Crown'));
+			if (colors.length === 2) frames.unshift(makeM15FrameByLetter(colors[1],'Crown',true));
+		}
+		if (/\bbasic\s+land\b/i.test(typeLine) && colors.length === 1) {
+			frames.unshift({name:'Basic Land Watermark',src:'/img/frames/m15/basics/'+colors[0].toLowerCase()+'.png',masks:[],bounds:{x:0.3267,y:0.6491,width:0.3474,height:0.2496}});
+		}
+		await restoreCapturedFrames(frames);
+		result.card.csvImport.resolvedFrameType='Regular Lands';
+		result.card.csvImport.frameColors=colors;
+		return 'Regular Lands';
 	}
 
 	function transformFrameLetter(fields) {
@@ -335,6 +391,19 @@
 		});
 		var reversePT = result.reversePT || '';
 		var definitions = transformTextDefinitions(face, reversePT);
+		var modal = requestedFramePack(result.fields, 'modalregular');
+		if (modal) {
+			var back = face === 'back';
+			definitions.title.x=.1614;
+			definitions.title.width=.7534;
+			definitions.rules.height=726/2814;
+			delete definitions.reminder;
+			var other = back ? result.sourceResult?.fields : result.sourceResult?.alternateFields;
+			var otherType = String(other ? assembleTypeLine(other) : '').split(/\s+[—–-]\s+/)[0].replace(/^Legendary\s+/i,'');
+			var otherReminder = other ? (other.manaCost || assemblePowerToughness(other,false)) : '';
+			definitions.flipsideType={name:'Flipside Type',text:otherType,x:.068,y:.892,width:.364,height:.0391,size:.0234,color:back?'black':'white',oneLine:true,font:'belerenb'};
+			definitions.flipSideReminder={name:'Flipside Text',text:otherReminder,x:.068,y:.892,width:.364,height:.0391,size:.0258,color:back?'black':'white',oneLine:true,align:'right'};
+		}
 		Object.keys(result.card.text || {}).forEach(function (key) {
 			if (!hasOwn(definitions, key) && !['mana', 'title', 'type', 'rules', 'reminder', 'pt'].includes(key)) {
 				definitions[key] = JSON.parse(JSON.stringify(result.card.text[key]));
@@ -344,7 +413,7 @@
 		if (face === 'front' && card.text.reminder) {
 			card.text.reminder.text = reversePT;
 		}
-		card.version = face === 'front' ? 'm15TransformFront' : 'm15TransformBackNew';
+		card.version = modal ? 'modalRegular' : face === 'front' ? 'm15TransformFront' : 'm15TransformBackNew';
 		card.artBounds = {x:0.0767, y:0.1129, width:0.8476, height:0.4429};
 		card.setSymbolBounds = {x:0.9213, y:0.5910, width:0.12, height:0.0410, vertical:'center', horizontal:'right'};
 		card.watermarkBounds = {x:0.5, y:0.7762, width:0.75, height:0.2305};
@@ -369,14 +438,32 @@
 		var front = face === 'front';
 		var frameLetter = transformFrameLetter(result.fields);
 		var ptText = String((card.text.pt && card.text.pt.text) || '').trim();
-		var basePath = front ?
+		var modal = requestedFramePack(result.fields, 'modalregular');
+		var basePath = modal ? '/img/frames/modal/regular/' + (front ? '' : 'back/') + frameLetter.toLowerCase() + '.png' : front ?
 			'/img/frames/m15/transform/regular/front' + frameLetter + '.png' :
 			'/img/frames/m15/transform/regular/new/back' + frameLetter + '.png';
 		var frames = [{
-			name: front ? 'Transform Front Frame' : 'Transform Back Frame',
+			name: modal ? (front ? 'Modal Frame (Front)' : 'Modal Frame (Back)') : front ? 'Transform Front Frame' : 'Transform Back Frame',
 			src: basePath,
 			masks: []
 		}];
+		if (modal) {
+			var colors = parseFrameColors(result.fields.color,result.fields.colorIdentity,card.text.mana?.text);
+			var typeLine = String(card.text.type?.text || '');
+			var folder = '/img/frames/modal/regular/' + (front ? '' : 'back/');
+			function modalAccent(color, role, right) {
+				var maskName = role === 'Pinline' ? 'pinline' : role === 'Rules' ? 'textbox' : 'title';
+				var masks = [{name:role,src:'/img/frames/modal/regular/'+maskName+'.svg'}];
+				if (right) masks.push({name:'Right Half',src:'/img/frames/maskRightHalf.png'});
+				return {name:color+' Modal '+role+(front?' (Front)':' (Back)'),src:folder+color.toLowerCase()+'.png',masks:masks};
+			}
+			if (colors.length === 2 && !/\bland\b/i.test(typeLine)) {
+				['Pinline','Rules'].forEach(function(role) {
+					frames.unshift(modalAccent(colors[0],role,false));
+					frames.unshift(modalAccent(colors[1],role,true));
+				});
+			}
+		}
 		if (ptText) {
 			var ptLetter = transformPTLetter(result.fields);
 			frames.unshift({
@@ -388,7 +475,7 @@
 				masks: []
 			});
 		}
-		frames.unshift({
+		if (!modal) frames.unshift({
 			name: front ? 'Transform Front Icon' : 'Transform Back Icon',
 			src: '/img/frames/m15/transform/icons/default.png',
 			bounds: front ?
@@ -409,7 +496,7 @@
 			}
 		});
 
-		var resolvedFrameType = front ? 'M15 Transform Front' : 'M15 Transform Back';
+		var resolvedFrameType = modal ? (front ? 'Modal Regular Front' : 'Modal Regular Back') : front ? 'M15 Transform Front' : 'M15 Transform Back';
 		result.card.csvImport.resolvedFrameType = resolvedFrameType;
 		result.card.csvImport.frameColors = parseFrameColors(result.fields.color,
 			result.fields.colorIdentity, (card.text.mana && card.text.mana.text) || '');
