@@ -1134,6 +1134,9 @@
 								<label for='csv-set-symbol-code' class='input-description'>Default set-symbol family / code</label>
 								<input id='csv-set-symbol-code' type='text' class='input margin-bottom' placeholder='e.g. DCC' aria-label='Default CSV set-symbol code'>
 								<h5 class='padding margin-bottom input-description'>Used when a row has no Set Code. Rarity selects its matching symbol.</h5>
+								<label for='csv-default-artist' class='input-description'>Default artist credit</label>
+								<input id='csv-default-artist' type='text' class='input margin-bottom' placeholder='e.g. MIJO' aria-label='Default artist credit for CSV batch'>
+								<h5 class='padding margin-bottom input-description'>Used when the CSV does not specify an artist for the card.</h5>
 								<h5 class='padding margin-bottom input-description'>Check all included rows or export the card images.</h5>
 								<button id='csv-batch-export' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch();'>Generate and Download CSV Batch</button>
 								<button id='csv-batch-conformance' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch(true);'>Run Conformance Batch (Report Only)</button>

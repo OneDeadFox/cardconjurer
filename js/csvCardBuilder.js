@@ -867,7 +867,7 @@
 		alternate.toughness = fields.altToughness || '';
 		alternate.artFile = fields.altArtFile || '';
 		alternate.artUrl = fields.altArtUrl || '';
-		alternate.artist = fields.altArtist || fields.artist || '';
+		alternate.artist = String(fields.altArtist || '').trim() || String(fields.artist || '').trim();
 		Object.keys(alternate).forEach(function (key) {
 			if (key.indexOf('alt') === 0) {
 				delete alternate[key];
@@ -1653,8 +1653,24 @@
 		return target;
 	}
 
+	function csvDefaultArtistCredit() {
+		return String(document.querySelector('#csv-default-artist')?.value || '').trim();
+	}
+
+	function applyCSVArtistCredit(result) {
+		var artist = String(result.fields.artist || '').trim() || String(result.defaultArtistCredit || '').trim();
+		if (artist) {
+			// This is a per-face render copy. The CSV data and saved templates
+			// are not modified; mapped artist values take precedence.
+			result.fields.artist = artist;
+			result.card.infoArtist = artist;
+		}
+	}
+
 	async function applyPreviewToCurrentCard(result) {
 		if (result.defaultSetSymbolCode === undefined) result.defaultSetSymbolCode = csvDefaultSetSymbolCode();
+		if (result.defaultArtistCredit === undefined) result.defaultArtistCredit = csvDefaultArtistCredit();
+		applyCSVArtistCredit(result);
 		await applyNamedProjectTemplate(result);
 		await applyBuiltInFrameTemplate(result);
 		if(!result.appliedTemplateName){
@@ -1831,6 +1847,7 @@
 	async function prepareBatchCard(job, face) {
 		var renderResult = renderResultForFace(job.result, face);
 		renderResult.defaultSetSymbolCode = job.defaultSetSymbolCode;
+		renderResult.defaultArtistCredit = job.defaultArtistCredit;
 		await applyPreviewToCurrentCard(renderResult);
 		if (renderResult.setSymbolProblem) throw new Error(renderResult.setSymbolProblem);
 		// Named template loads do not always use the frame image tracker.
@@ -2209,6 +2226,7 @@
 
 		var csvState = CSVImporter.getState();
 		var defaultSetSymbolCode = csvDefaultSetSymbolCode();
+		var defaultArtistCredit = csvDefaultArtistCredit();
 		var entries = [];
 		var totalCards = 0;
 		var preflight = {failures:[], validationFailures:[]};
@@ -2221,7 +2239,7 @@
 			var chunkName = String(mapped.fields.chunk || '').trim() || 'Unassigned';
 			if (!usedNamesByChunk.has(chunkName)) usedNamesByChunk.set(chunkName, Object.create(null));
 			var usedCardNames = usedNamesByChunk.get(chunkName);
-			var job = {rowIndex:rowIndex, defaultSetSymbolCode:defaultSetSymbolCode, result:{fields:mapped.fields, transform:parseBoolean(mapped.fields.transform)}};
+			var job = {rowIndex:rowIndex, defaultSetSymbolCode:defaultSetSymbolCode, defaultArtistCredit:defaultArtistCredit, result:{fields:mapped.fields, transform:parseBoolean(mapped.fields.transform)}};
 			var buildError = rowErrors.has(rowIndex) ? new Error(rowErrors.get(rowIndex).join(' ')) : null;
 			if (!buildError) {
 				try {
@@ -2519,6 +2537,7 @@
 				'Orientation: ' + (renderResult.appliedOrientation || currentCardOrientation()),
 				'Art: ' + (renderResult.appliedArt || 'Captured template art'),
 				'Set symbol: ' + (renderResult.appliedSetSymbol || 'Captured template symbol'),
+				'Artist: ' + (card.infoArtist || '(blank)'),
 				'Custom images: ' + ((renderResult.appliedImageFields || []).length),
 				'Feature controls: ' + ((renderResult.appliedFeatures || []).length)
 			];
