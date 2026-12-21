@@ -1954,7 +1954,96 @@
 		});
 	}
 
-	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary) {
+	function askBatchSetup(totalCards) {
+		return new Promise(function (resolve) {
+			var dialog = document.createElement('dialog');
+			dialog.style.cssText = 'max-width:min(520px,90vw);max-height:85vh;overflow:auto;padding:24px;color:CanvasText;background:Canvas;border:1px solid #888;border-radius:8px;';
+			dialog.setAttribute('aria-labelledby', 'csv-batch-setup-title');
+			var title = document.createElement('h2');
+			title.id = 'csv-batch-setup-title';
+			title.textContent = 'Batch export setup';
+			var summary = document.createElement('p');
+			summary.textContent = totalCards + ' card image(s) queued for export. Front and back faces count as separate images.';
+			var form = document.createElement('form');
+			var checkboxLabel = document.createElement('label');
+			checkboxLabel.style.cssText = 'display:flex;align-items:center;gap:8px;margin:16px 0;';
+			var checkbox = document.createElement('input');
+			checkbox.type = 'checkbox';
+			checkbox.id = 'csv-batch-staged';
+			checkboxLabel.append(checkbox, document.createTextNode('Batch in stages'));
+			var sizeLabel = document.createElement('label');
+			sizeLabel.htmlFor = 'csv-batch-stage-size';
+			sizeLabel.textContent = 'Cards per stage';
+			var input = document.createElement('input');
+			input.id = sizeLabel.htmlFor;
+			input.type = 'number';
+			input.min = 1;
+			input.max = totalCards;
+			input.step = 1;
+			input.required = true;
+			input.disabled = true;
+			input.value = Math.min(50, totalCards);
+			input.style.cssText = 'display:block;margin:8px 0 12px;width:140px;';
+			var estimate = document.createElement('p');
+			estimate.setAttribute('aria-live', 'polite');
+			function updateEstimate() {
+				input.disabled = !checkbox.checked;
+				var size = Number(input.value);
+				if (!checkbox.checked) estimate.textContent = 'Export all images in one batch (existing chunk grouping applies).';
+				else if (!Number.isSafeInteger(size) || size < 1 || size > totalCards) estimate.textContent = 'Enter a whole number from 1 to ' + totalCards + '.';
+				else {
+					var count = Math.ceil(totalCards / size);
+					var last = totalCards - ((count - 1) * size);
+					estimate.textContent = count + ' stage(s), with ' + last + ' image(s) in the final stage. Stages run automatically and save their ZIP files before the next stage starts.';
+				}
+			}
+			checkbox.addEventListener('change', updateEstimate);
+			input.addEventListener('input', updateEstimate);
+			updateEstimate();
+			var actions = document.createElement('div');
+			actions.style.cssText = 'display:flex;gap:12px;flex-wrap:wrap;margin-top:20px;';
+			var start = document.createElement('button');
+			start.type = 'submit';
+			start.textContent = 'Start batch';
+			var cancel = document.createElement('button');
+			cancel.type = 'button';
+			cancel.textContent = 'Cancel';
+			actions.append(start, cancel);
+			form.append(checkboxLabel, sizeLabel, input, estimate, actions);
+			dialog.append(title, summary, form);
+			function finish(value) {
+				dialog.close();
+				dialog.remove();
+				resolve(value);
+			}
+			form.addEventListener('submit', function (event) {
+				event.preventDefault();
+				var size = Number(input.value);
+				if (!checkbox.checked) finish({stageSize:null});
+				else if (Number.isSafeInteger(size) && size >= 1 && size <= totalCards) finish({stageSize:size});
+			});
+			cancel.addEventListener('click', function () { finish(null); });
+			dialog.addEventListener('cancel', function (event) { event.preventDefault(); finish(null); });
+			document.body.appendChild(dialog);
+			dialog.showModal();
+		});
+	}
+
+	// Use CSV image order for stage boundaries, including skipped rows. Retry
+	// stages use only the compacted list of eligible skipped images.
+	function planBatchStages(entries, stageSize, total, isRetry) {
+		var size = stageSize || Math.max(1, total);
+		var stages = Array.from({length:Math.ceil(total / size)}, function (_, index) {
+			return {number:index + 1, total:Math.min(size, total - index * size), entries:[]};
+		});
+		entries.forEach(function (entry, index) {
+			var imageIndex = isRetry ? index : entry.imageIndex;
+			stages[Math.floor(imageIndex / size)].entries.push(entry);
+		});
+		return stages;
+	}
+
+	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize) {
 		var lines = [
 			'CardConjurer CSV Batch Export Report',
 			'Generated: ' + new Date().toLocaleString(),
@@ -1966,6 +2055,12 @@
 			'Images skipped: ' + (totalCards - exportedImages),
 			''
 		];
+
+		if (stageSize) {
+			lines.push('Staged batch', '------------',
+				'Maximum card images per stage: ' + stageSize,
+				'Initial stages: ' + Math.ceil(totalCards / stageSize), '');
+		}
 
 		if (retrySummary) {
 			lines.push('Font-size retry', '---------------',
@@ -2087,7 +2182,7 @@
 				if (buildError) {
 					preflight.validationFailures.push(Object.assign({}, identity, {message:buildError.message || 'could not build card'}));
 				} else {
-					entries.push({job:job, face:face, identity:identity, chunkName:chunkName});
+					entries.push({job:job, face:face, identity:identity, chunkName:chunkName, imageIndex:totalCards - 1});
 				}
 			}
 		}
@@ -2107,77 +2202,96 @@
 		var exportedImages = 0;
 		var exportedZipCount = 0;
 		var retrySummary = null;
+		var stageSize = null;
 
 		async function runPass(passEntries, limit, isRetry) {
 			var retryEntries = [];
-			var completed = isRetry ? 0 : preflight.validationFailures.length;
+			var completed = 0;
 			var passTotal = isRetry ? passEntries.length : totalCards;
 			progress.max = passTotal;
 			progress.value = completed;
-			var chunks = new Map();
-			passEntries.forEach(function (entry) {
-				if (!chunks.has(entry.chunkName)) chunks.set(entry.chunkName, []);
-				chunks.get(entry.chunkName).push(entry);
-			});
-			for (var chunkEntry of chunks) {
-				var rawChunkName = chunkEntry[0];
-				var zip = new JSZip();
-				var addedCards = 0;
-				for (var entry of chunkEntry[1]) {
-					var identity = entry.identity;
-					status.textContent = (isRetry ? 'Retrying ' : 'Rendering ') + (completed + 1) +
-						' of ' + passTotal + ': ' + identity.name + ' (' + identity.face + ')…';
-					try {
-						var removedFlavor = await prepareBatchCard(entry.job, entry.face);
-						var failures = currentMinimumTextFailures(identity, limit);
-						if (failures.length) {
-							preflight.failures.push.apply(preflight.failures, failures);
-							if (isRetryableTextFailure(failures)) {
-								retryEntries.push(Object.assign({}, entry, {failures:failures}));
+			var stages = planBatchStages(passEntries, stageSize, passTotal, isRetry);
+			var digits = Math.max(2, String(stages.length).length);
+			for (var stage of stages) {
+				var stageLabel = stageSize ? 'Stage ' + stage.number + ' of ' + stages.length + ' — ' : '';
+				var stageSuffix = stageSize ? ' - Stage ' + String(stage.number).padStart(digits, '0') : '';
+				var stageCompleted = stage.total - stage.entries.length;
+				completed += stageCompleted;
+				progress.value = completed;
+				var chunks = new Map();
+				stage.entries.forEach(function (entry) {
+					if (!chunks.has(entry.chunkName)) chunks.set(entry.chunkName, []);
+					chunks.get(entry.chunkName).push(entry);
+				});
+				for (var chunkEntry of chunks) {
+					var rawChunkName = chunkEntry[0];
+					var zip = new JSZip();
+					var addedCards = 0;
+					for (var entry of chunkEntry[1]) {
+						var identity = entry.identity;
+						status.textContent = stageLabel + (isRetry ? 'Retrying ' : 'Rendering ') +
+							(stageSize ? (stageCompleted + 1) + ' of ' + stage.total + ' (' + (completed + 1) + '/' + passTotal + ' overall)' : (completed + 1) + ' of ' + passTotal) +
+							': ' + identity.name + ' (' + identity.face + ')…';
+						try {
+							var removedFlavor = await prepareBatchCard(entry.job, entry.face);
+							var failures = currentMinimumTextFailures(identity, limit);
+							if (failures.length) {
+								preflight.failures.push.apply(preflight.failures, failures);
+								if (isRetryableTextFailure(failures)) {
+									retryEntries.push(Object.assign({}, entry, {failures:failures}));
+								}
+							} else {
+								var pngBlob = await canvasToBlob(cardImageExportCanvas());
+								var warnings = (window.CardTextCollisionWarnings || []).filter(function (warning) {
+									return !/CSV production limit is −27 px\.$/.test(warning);
+								});
+								removedFlavor.forEach(function (removal) {
+									var fitted = (window.CardTextFitResults || []).find(function (fit) { return fit.key === removal.key; });
+									warnings.push(removal.field + ': flavor text removed automatically (original reduction −' +
+										removal.reduction + ' px exceeded −' + FLAVOR_REMOVAL_REDUCTION + ' px' +
+										(fitted ? '; new reduction −' + fitted.reduction + ' px' : '') + ').');
+								});
+								if (warnings.length) {
+									warningCards.push(Object.assign({}, identity, {message:warnings.join(' ')}));
+								}
+								zip.file(identity.imageName, pngBlob);
+								addedCards++;
 							}
-						} else {
-							var pngBlob = await canvasToBlob(cardImageExportCanvas());
-							var warnings = (window.CardTextCollisionWarnings || []).filter(function (warning) {
-								return !/CSV production limit is −27 px\.$/.test(warning);
-							});
-							removedFlavor.forEach(function (removal) {
-								var fitted = (window.CardTextFitResults || []).find(function (fit) { return fit.key === removal.key; });
-								warnings.push(removal.field + ': flavor text removed automatically (original reduction −' +
-									removal.reduction + ' px exceeded −' + FLAVOR_REMOVAL_REDUCTION + ' px' +
-									(fitted ? '; new reduction −' + fitted.reduction + ' px' : '') + ').');
-							});
-							if (warnings.length) {
-								warningCards.push(Object.assign({}, identity, {message:warnings.join(' ')}));
-							}
-							zip.file(identity.imageName, pngBlob);
-							addedCards++;
+						} catch (error) {
+							console.error('CSV batch face failed:', identity.row, identity.face, error);
+							failedCards.push(Object.assign({}, identity, {message:error.message || 'render failed'}));
 						}
-					} catch (error) {
-						console.error('CSV batch face failed:', identity.row, identity.face, error);
-						failedCards.push(Object.assign({}, identity, {message:error.message || 'render failed'}));
+						completed++;
+						stageCompleted++;
+						progress.value = completed;
 					}
-					completed++;
-					progress.value = completed;
-				}
-				if (addedCards) {
-					var safeChunkName = sanitizeBaseName(rawChunkName, 'Unassigned') + (isRetry ? ' - Retry' : '');
-					var zipName = uniqueFileName(safeChunkName, '.zip', usedZipNames);
-					status.textContent = 'Packaging ' + zipName + '…';
-					var zipBlob = await zip.generateAsync({type:'blob', compression:'STORE'});
-					if (usesFolderPicker && directoryHandle) {
-						await writeBlobToDirectory(directoryHandle, zipName, zipBlob);
-					} else {
-						downloadBlob(zipBlob, zipName);
-						await new Promise(function (resolve) { setTimeout(resolve, 300); });
+					if (addedCards) {
+						var safeChunkName = sanitizeBaseName(rawChunkName, 'Unassigned') + (isRetry ? ' - Retry' : '') + stageSuffix;
+						var zipName = uniqueFileName(safeChunkName, '.zip', usedZipNames);
+						status.textContent = stageLabel + 'Packaging ' + zipName + '…';
+						var zipBlob = await zip.generateAsync({type:'blob', compression:'STORE'});
+						if (usesFolderPicker && directoryHandle) {
+							await writeBlobToDirectory(directoryHandle, zipName, zipBlob);
+						} else {
+							downloadBlob(zipBlob, zipName);
+							await new Promise(function (resolve) { setTimeout(resolve, 300); });
+						}
+						exportedImages += addedCards;
+						exportedZipCount++;
 					}
-					exportedImages += addedCards;
-					exportedZipCount++;
 				}
 			}
 			return retryEntries;
 		}
 
 		try {
+			status.textContent = 'Configure the batch export.';
+			var setup = await askBatchSetup(totalCards);
+			if (!setup) {
+				status.textContent = 'Batch export canceled.';
+				return;
+			}
+			stageSize = setup.stageSize;
 			if (usesFolderPicker) {
 				try {
 					status.textContent = 'Choose the folder where the chunk ZIP files should be saved.';
@@ -2213,9 +2327,9 @@
 				}
 			}
 			var hasReportContent = preflight.failures.length || preflight.validationFailures.length ||
-				failedCards.length || warningCards.length || retrySummary;
+				failedCards.length || warningCards.length || retrySummary || stageSize;
 			if (hasReportContent) {
-				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary);
+				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize);
 				var reportBlob = new Blob([reportText], {type:'text/plain;charset=utf-8'});
 				var reportName = 'CSV Batch Export Report.txt';
 				if (usesFolderPicker && directoryHandle) {
@@ -2226,6 +2340,7 @@
 			}
 			var skippedImages = totalCards - exportedImages;
 			var resultMessage = 'Finished: ' + exportedImages + ' image(s) exported across ' + exportedZipCount + ' ZIP file(s).';
+			if (stageSize) resultMessage += ' Initial batch completed in ' + Math.ceil(totalCards / stageSize) + ' stage(s).';
 			if (retrySummary && retrySummary.limit !== null) resultMessage += ' Recovered ' + retrySummary.recovered + ' image(s) in retry ZIPs.';
 			if (skippedImages) resultMessage += ' Skipped ' + skippedImages + ' image(s); see CSV Batch Export Report.txt for details.';
 			if (failedCards.length) resultMessage += ' Render failures: ' + failedCards.length + '.';
