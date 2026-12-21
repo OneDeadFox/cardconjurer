@@ -1787,10 +1787,7 @@
 		return renderResult;
 	}
 
-	async function renderBatchCard(job, face) {
-		await prepareBatchCard(job, face);
-		return canvasToBlob(cardImageExportCanvas());
-	}
+	var DEFAULT_BATCH_REDUCTION = 27;
 
 	function facesForResult(result) {
 		return result.transform ? ['front', 'back'] : ['single'];
@@ -1804,52 +1801,123 @@
 		var fields = job.result.fields || {};
 		var cardName = face === 'back' ? (fields.altName || fields.name) : fields.name;
 		cardName = cardName || 'Row ' + (job.rowIndex + 2);
-		var requestedName = String(fields.outputFilename || cardName).replace(/\.png$/i, '');
+		var requestedName = String(fields.outputFilename || fields.name || cardName).trim().replace(/\.png$/i, '');
+		var cardId = String(fields.cardId || '').trim();
+		if (cardId && requestedName !== cardId && !requestedName.startsWith(cardId + ' ') &&
+			!requestedName.startsWith(cardId + '-') && !requestedName.startsWith(cardId + '_')) {
+			requestedName = cardId + ' ' + requestedName;
+		}
 		var safeCardName = sanitizeBaseName(requestedName, 'Card-' + (job.rowIndex + 2));
 		var faceLabel = face === 'front' ? 'Front' : face === 'back' ? 'Back' : '';
 		return {
-			cardName:cardName,
+			row:job.rowIndex + 2,
+			rowIndex:job.rowIndex,
+			name:cardName,
 			imageName:safeCardName + (faceLabel ? ' - ' + faceLabel : '') + '.png',
-			artFile:face === 'back' ? (fields.altArtFile || fields.artFile || '') : (fields.artFile || '')
+			artFile:face === 'back' ? (fields.altArtFile || fields.artFile || '') : (fields.artFile || ''),
+			face:batchFaceLabel(face),
+			faceKey:face
 		};
 	}
 
-	function currentMinimumTextFailures(job, face) {
-		var identity = batchReportIdentity(job, face);
+	function currentMinimumTextFailures(identity, limit) {
 		return (Array.isArray(window.CardTextFitResults) ? window.CardTextFitResults : [])
-			.filter(function (fit) { return fit && (fit.failed || fit.overLimit); })
+			.filter(function (fit) { return fit && (fit.failed || fit.reduction > limit); })
 			.map(function (fit) {
-				return {
-					row:job.rowIndex + 2,
-					rowIndex:job.rowIndex,
-					name:identity.cardName,
-					imageName:identity.imageName,
-					artFile:identity.artFile,
-					face:batchFaceLabel(face),
-					faceKey:face,
+				return Object.assign({}, identity, {
 					field:fit.label || fit.key || 'Text field',
 					reduction:fit.reduction || 0,
-					overLimit:!!fit.overLimit,
+					limit:limit,
+					failed:!!fit.failed,
+					overLimit:fit.reduction > limit,
 					obstacles:Array.isArray(fit.obstacles) ? fit.obstacles.slice() : []
-				};
+				});
 			});
 	}
 
-	function minimumTextFailureMessage(failures) {
-		return failures.map(function (failure) {
-			var obstacle = failure.overLimit ? ' (needs −' + failure.reduction + ' px; limit −27 px)' : failure.obstacles.length
-				? ' (overlaps ' + failure.obstacles.join(' and ') + ')'
-				: ' (exceeds its text box)';
-			return 'Row ' + failure.row + ' — ' + failure.name + ' — ' + failure.face +
-				' — ' + failure.field + obstacle;
-		}).join(' | ');
+	function textFailureReason(failure) {
+		if (failure.failed) return failure.obstacles.length
+			? 'still overlaps ' + failure.obstacles.join(' and ') + ' at the smallest available size'
+			: 'still exceeds its text box at the smallest available size';
+		return 'needs −' + failure.reduction + ' px; limit −' + failure.limit + ' px';
 	}
 
-	function batchFaceKey(rowIndex, face) {
-		return rowIndex + ':' + face;
+	function isRetryableTextFailure(failures) {
+		return failures.length > 0 && failures.every(function (failure) {
+			return failure.overLimit && !failure.failed;
+		});
 	}
 
-	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards) {
+	function askBatchRetry(retryEntries, textFailures, otherFailures, exportedImages) {
+		var maximum = Math.max.apply(null, retryEntries.map(function (entry) {
+			return Math.max.apply(null, entry.failures.map(function (failure) { return failure.reduction; }));
+		}));
+		return new Promise(function (resolve) {
+			var dialog = document.createElement('dialog');
+			dialog.style.cssText = 'max-width:min(560px,90vw);max-height:85vh;overflow:auto;padding:24px;color:CanvasText;background:Canvas;border:1px solid #888;border-radius:8px;';
+			var title = document.createElement('h2');
+			title.textContent = 'Batch complete — retry font-size failures?';
+			var summary = document.createElement('p');
+			summary.textContent = exportedImages + ' image(s) exported. ' + retryEntries.length +
+				' image(s) can be retried with a larger font adjustment. Largest required reduction: ' + maximum +
+				' px (original limit: ' + DEFAULT_BATCH_REDUCTION + ' px). Other errors will remain skipped.';
+			var form = document.createElement('form');
+			var label = document.createElement('label');
+			label.textContent = 'New maximum font-size reduction (px)';
+			label.htmlFor = 'csv-retry-font-limit';
+			var input = document.createElement('input');
+			input.id = label.htmlFor;
+			input.type = 'number';
+			input.min = DEFAULT_BATCH_REDUCTION + 1;
+			input.step = 1;
+			input.required = true;
+			input.value = maximum;
+			input.style.cssText = 'display:block;margin:8px 0 16px;width:120px;';
+			var details = document.createElement('details');
+			var heading = document.createElement('summary');
+			heading.textContent = 'Show all failed card names and reasons';
+			var list = document.createElement('ul');
+			var grouped = new Map();
+			textFailures.concat(otherFailures).forEach(function (failure) {
+				var key = failure.rowIndex + ':' + failure.faceKey;
+				if (!grouped.has(key)) grouped.set(key, {identity:failure,reasons:[]});
+				grouped.get(key).reasons.push(failure.field ? failure.field + ': ' + textFailureReason(failure) : failure.message);
+			});
+			grouped.forEach(function (item) {
+				var li = document.createElement('li');
+				li.textContent = item.identity.imageName + ' — ' + item.reasons.join('; ');
+				list.appendChild(li);
+			});
+			details.append(heading, list);
+			var actions = document.createElement('div');
+			actions.style.cssText = 'display:flex;gap:12px;flex-wrap:wrap;margin-top:20px;';
+			var retry = document.createElement('button');
+			retry.type = 'submit';
+			retry.textContent = 'Retry skipped images';
+			var skip = document.createElement('button');
+			skip.type = 'button';
+			skip.textContent = 'Finish without retry';
+			actions.append(retry, skip);
+			form.append(label, input, details, actions);
+			dialog.append(title, summary, form);
+			function finish(value) {
+				dialog.close();
+				dialog.remove();
+				resolve(value);
+			}
+			form.addEventListener('submit', function (event) {
+				event.preventDefault();
+				var limit = Number(input.value);
+				if (Number.isSafeInteger(limit) && limit > DEFAULT_BATCH_REDUCTION) finish(limit);
+			});
+			skip.addEventListener('click', function () { finish(null); });
+			dialog.addEventListener('cancel', function (event) { event.preventDefault(); finish(null); });
+			document.body.appendChild(dialog);
+			dialog.showModal();
+		});
+	}
+
+	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary) {
 		var lines = [
 			'CardConjurer CSV Batch Export Report',
 			'Generated: ' + new Date().toLocaleString(),
@@ -1862,12 +1930,18 @@
 			''
 		];
 
+		if (retrySummary) {
+			lines.push('Font-size retry', '---------------',
+				'Original maximum reduction: ' + DEFAULT_BATCH_REDUCTION + ' px',
+				'Largest required reduction among retryable images: ' + retrySummary.maximum + ' px',
+				'Retry limit: ' + (retrySummary.limit === null ? 'declined' : retrySummary.limit + ' px'),
+				'Images recovered: ' + retrySummary.recovered + ' of ' + retrySummary.count, '');
+		}
+
 		if (preflight.failures.length) {
 			lines.push('Text fit / production limit (image skipped)', '--------------------------------');
 			preflight.failures.forEach(function (failure) {
-				var obstacle = failure.overLimit ? 'needs −' + failure.reduction + ' px; limit −27 px' : failure.obstacles.length
-					? 'overlaps ' + failure.obstacles.join(' and ')
-					: 'exceeds its text box';
+				var obstacle = textFailureReason(failure);
 				lines.push('- Row ' + failure.row + ' | Card: ' + failure.name +
 					' | Image: ' + failure.imageName +
 					(failure.artFile ? ' | Art File: ' + failure.artFile : '') +
@@ -1922,94 +1996,63 @@
 		await applyPreviewToCurrentCard(renderResultForFace(selectedResult, restoreFace));
 	}
 
-	async function preflightBatchText(jobs, totalCards, status, progress) {
-		var checked = 0;
-		var failures = [];
-		var validationFailures = [];
-		progress.max = totalCards;
-		progress.value = 0;
-		for (var job of jobs) {
-			var displayName = job.result.fields.name || 'Row ' + (job.rowIndex + 2);
-			for (var face of facesForResult(job.result)) {
-				var identity = batchReportIdentity(job, face);
-				var faceLabel = batchFaceLabel(face);
-				status.textContent = 'Checking text readability ' + (checked + 1) + ' of ' + totalCards +
-					': ' + displayName + ' (' + faceLabel + ')…';
-				try {
-					await prepareBatchCard(job, face);
-					failures = failures.concat(currentMinimumTextFailures(job, face));
-				} catch (error) {
-					console.error('CSV text preflight failed:', job.rowIndex + 2, face, error);
-					validationFailures.push({
-						row:job.rowIndex + 2,
-						rowIndex:job.rowIndex,
-						name:identity.cardName,
-						imageName:identity.imageName,
-						artFile:identity.artFile,
-						face:faceLabel,
-						faceKey:face,
-						message:error.message || 'could not be checked'
-					});
-				}
-				checked++;
-				progress.value = checked;
-			}
-		}
-		return {failures:failures, validationFailures:validationFailures};
-	}
-
 	async function exportBatch() {
 		var status = document.querySelector('#csv-batch-status');
 		var progress = document.querySelector('#csv-batch-progress');
 		var button = document.querySelector('#csv-batch-export');
-		var validationErrors = CSVImporter.getValidationErrors();
-
-		if (validationErrors.length) {
-			status.textContent = 'Resolve the CSV validation issues before exporting.';
-			return;
-		}
-		var csvState = CSVImporter.getState();
-		if (!templateCard) {
-			var templateColumn = csvState.mappings.indexOf('field:template');
-			var frameTypeColumn = csvState.mappings.indexOf('field:frameType');
-			var frameVariantColumn = csvState.mappings.indexOf('field:frameVariant');
-			var includeColumn = csvState.mappings.indexOf('field:include');
-			var missingCardSourceRow = csvState.rows.findIndex(function (row) {
-				var includeValue = includeColumn === -1 ? '' : String(row[includeColumn] || '').trim().toLowerCase();
-				var included = includeColumn === -1 || !['false', 'no', 'n', '0', 'off', 'exclude', 'skip'].includes(includeValue);
-				var hasTemplate = templateColumn !== -1 && String(row[templateColumn] || '').trim();
-				var hasBuiltInFrame =
-					(frameTypeColumn !== -1 && String(row[frameTypeColumn] || '').trim()) ||
-					(frameVariantColumn !== -1 && String(row[frameVariantColumn] || '').trim());
-				return included && !hasTemplate && !hasBuiltInFrame;
-			});
-			if (missingCardSourceRow !== -1) {
-				status.textContent = 'Row ' + (missingCardSourceRow + 2) +
-					' needs Frame Type/Frame Variant, a saved Template name, or a captured fallback card.';
-				return;
+		if (button.disabled) return;
+		var rowErrors = new Map();
+		var globalErrors = [];
+		CSVImporter.getValidationErrors().forEach(function (message) {
+			var match = /^Row (\d+)\b/.exec(message);
+			if (!match) globalErrors.push(message);
+			else {
+				var index = Number(match[1]) - 2;
+				if (!rowErrors.has(index)) rowErrors.set(index, []);
+				rowErrors.get(index).push(message);
 			}
+		});
+		if (globalErrors.length) {
+			status.textContent = 'Resolve the CSV-wide validation issues before exporting: ' + globalErrors.join(' ');
+			return;
 		}
 		if (typeof JSZip === 'undefined') {
 			status.textContent = 'The offline ZIP library did not load. Reload the page and try again.';
 			return;
 		}
 
-		var chunks = new Map();
-		var allJobs = [];
+		var csvState = CSVImporter.getState();
+		var entries = [];
 		var totalCards = 0;
+		var preflight = {failures:[], validationFailures:[]};
+		var failedCards = [];
+		var warningCards = [];
+		var usedNamesByChunk = new Map();
 		for (var rowIndex = 0; rowIndex < csvState.rows.length; rowIndex++) {
-			var result = buildCard(rowIndex);
-			if (!shouldIncludeRow(result.fields)) {
-				continue;
+			var mapped = collectMappedRow(csvState, rowIndex);
+			if (!shouldIncludeRow(mapped.fields)) continue;
+			var chunkName = String(mapped.fields.chunk || '').trim() || 'Unassigned';
+			if (!usedNamesByChunk.has(chunkName)) usedNamesByChunk.set(chunkName, Object.create(null));
+			var usedCardNames = usedNamesByChunk.get(chunkName);
+			var job = {rowIndex:rowIndex, result:{fields:mapped.fields, transform:parseBoolean(mapped.fields.transform)}};
+			var buildError = rowErrors.has(rowIndex) ? new Error(rowErrors.get(rowIndex).join(' ')) : null;
+			if (!buildError) {
+				try {
+					job.result = buildCard(rowIndex);
+				} catch (error) {
+					buildError = error;
+				}
 			}
-			var chunkName = String(result.fields.chunk || '').trim() || 'Unassigned';
-			if (!chunks.has(chunkName)) {
-				chunks.set(chunkName, []);
+			for (var face of facesForResult(job.result)) {
+				totalCards++;
+				var identity = batchReportIdentity(job, face);
+				identity.imageName = uniqueFileName(identity.imageName.replace(/\.png$/i, ''), '.png', usedCardNames);
+				if (buildError) {
+					preflight.validationFailures.push(Object.assign({}, identity, {message:buildError.message || 'could not build card'}));
+				} else {
+					entries.push({job:job, face:face, identity:identity, chunkName:chunkName});
+				}
 			}
-			var job = {rowIndex: rowIndex, result: result};
-			chunks.get(chunkName).push(job);
-			allJobs.push(job);
-			totalCards += facesForResult(result).length;
 		}
 		if (!totalCards) {
 			status.textContent = 'No CSV rows are marked for inclusion.';
@@ -2021,129 +2064,115 @@
 		var selectedFaceElement = document.querySelector('#csv-card-preview-face');
 		var selectedFace = selectedFaceElement ? selectedFaceElement.value : 'front';
 		button.disabled = true;
-		var preflight;
-		try {
-			preflight = await preflightBatchText(allJobs, totalCards, status, progress);
-			await restoreSelectedCSVCard(selectedRowIndex, selectedFace);
-		} catch (error) {
-			console.error('CSV text preflight failed:', error);
-			status.textContent = 'Export was stopped before any files were created because text readability could not be checked: ' +
-				(error.message || 'unknown error');
-			button.disabled = false;
-			return;
-		}
-		button.disabled = false;
-		var blockedFaceKeys = new Set();
-		preflight.failures.forEach(function (failure) {
-			blockedFaceKeys.add(batchFaceKey(failure.rowIndex, failure.faceKey));
-		});
-		preflight.validationFailures.forEach(function (failure) {
-			blockedFaceKeys.add(batchFaceKey(failure.rowIndex, failure.faceKey));
-		});
-		progress.value = 0;
-
 		var directoryHandle = null;
 		var usesFolderPicker = typeof window.showDirectoryPicker === 'function';
-		if (usesFolderPicker) {
-			try {
-				status.textContent = 'Choose the folder where the chunk ZIP files should be saved.';
-				directoryHandle = await window.showDirectoryPicker({mode: 'readwrite'});
-			} catch (error) {
-				if (error && error.name === 'AbortError') {
-					status.textContent = 'Batch export canceled.';
-					return;
-				}
-				console.warn('Folder picker unavailable; using browser downloads instead.', error);
-				usesFolderPicker = false;
-			}
-		}
-
-		button.disabled = true;
-		progress.max = totalCards;
-		progress.value = 0;
-		var completed = 0;
-		var failedCards = [];
-		var warningCards = [];
-		var usedZipNames = {};
+		var usedZipNames = Object.create(null);
 		var exportedImages = 0;
 		var exportedZipCount = 0;
+		var retrySummary = null;
 
-		try {
-			for (var chunkEntry of chunks.entries()) {
+		async function runPass(passEntries, limit, isRetry) {
+			var retryEntries = [];
+			var completed = isRetry ? 0 : preflight.validationFailures.length;
+			var passTotal = isRetry ? passEntries.length : totalCards;
+			progress.max = passTotal;
+			progress.value = completed;
+			var chunks = new Map();
+			passEntries.forEach(function (entry) {
+				if (!chunks.has(entry.chunkName)) chunks.set(entry.chunkName, []);
+				chunks.get(entry.chunkName).push(entry);
+			});
+			for (var chunkEntry of chunks) {
 				var rawChunkName = chunkEntry[0];
-				var jobs = chunkEntry[1];
 				var zip = new JSZip();
-				var usedCardNames = {};
 				var addedCards = 0;
-
-				for (var job of jobs) {
-					var displayName = job.result.fields.name || 'Row ' + (job.rowIndex + 2);
-					var requestedName = job.result.fields.outputFilename || displayName;
-					requestedName = String(requestedName).replace(/\.png$/i, '');
-					var safeCardName = sanitizeBaseName(requestedName, 'Card-' + (job.rowIndex + 2));
-					for (var face of facesForResult(job.result)) {
-						if (blockedFaceKeys.has(batchFaceKey(job.rowIndex, face))) {
-							completed++;
-							progress.value = completed;
-							continue;
-						}
-						var faceLabel = face === 'front' ? 'Front' : face === 'back' ? 'Back' : '';
-						var identity = batchReportIdentity(job, face);
-						status.textContent = 'Rendering ' + (completed + 1) + ' of ' + totalCards + ': ' +
-							displayName + (faceLabel ? ' (' + faceLabel + ')' : '') + '…';
-						try {
-							var pngBlob = await renderBatchCard(job, face);
-							var outputBase = safeCardName + (faceLabel ? ' - ' + faceLabel : '');
-							var pngName = uniqueFileName(outputBase, '.png', usedCardNames);
-							if (Array.isArray(window.CardTextCollisionWarnings) && window.CardTextCollisionWarnings.length) {
-								warningCards.push({
-									row:job.rowIndex + 2,
-									name:identity.cardName,
-									imageName:pngName,
-									artFile:identity.artFile,
-									face:batchFaceLabel(face),
-									message:window.CardTextCollisionWarnings.join(' ')
-								});
+				for (var entry of chunkEntry[1]) {
+					var identity = entry.identity;
+					status.textContent = (isRetry ? 'Retrying ' : 'Rendering ') + (completed + 1) +
+						' of ' + passTotal + ': ' + identity.name + ' (' + identity.face + ')…';
+					try {
+						await prepareBatchCard(entry.job, entry.face);
+						var failures = currentMinimumTextFailures(identity, limit);
+						if (failures.length) {
+							preflight.failures.push.apply(preflight.failures, failures);
+							if (isRetryableTextFailure(failures)) {
+								retryEntries.push(Object.assign({}, entry, {failures:failures}));
 							}
-							zip.file(pngName, pngBlob);
-							addedCards++;
-							exportedImages++;
-						} catch (error) {
-							console.error('CSV batch face failed:', job.rowIndex + 2, face, error);
-							failedCards.push({
-								row:job.rowIndex + 2,
-								name:identity.cardName,
-								imageName:identity.imageName,
-								artFile:identity.artFile,
-								face:batchFaceLabel(face),
-								message:error.message || 'render failed'
+						} else {
+							var pngBlob = await canvasToBlob(cardImageExportCanvas());
+							var warnings = (window.CardTextCollisionWarnings || []).filter(function (warning) {
+								return !/CSV production limit is −27 px\.$/.test(warning);
 							});
+							if (warnings.length) {
+								warningCards.push(Object.assign({}, identity, {message:warnings.join(' ')}));
+							}
+							zip.file(identity.imageName, pngBlob);
+							addedCards++;
 						}
-						completed++;
-						progress.value = completed;
+					} catch (error) {
+						console.error('CSV batch face failed:', identity.row, identity.face, error);
+						failedCards.push(Object.assign({}, identity, {message:error.message || 'render failed'}));
 					}
+					completed++;
+					progress.value = completed;
 				}
-
 				if (addedCards) {
-					status.textContent = 'Packaging ' + rawChunkName + '.zip…';
-					var zipBlob = await zip.generateAsync({type: 'blob', compression: 'STORE'});
-					var safeChunkName = sanitizeBaseName(rawChunkName, 'Unassigned');
+					var safeChunkName = sanitizeBaseName(rawChunkName, 'Unassigned') + (isRetry ? ' - Retry' : '');
 					var zipName = uniqueFileName(safeChunkName, '.zip', usedZipNames);
+					status.textContent = 'Packaging ' + zipName + '…';
+					var zipBlob = await zip.generateAsync({type:'blob', compression:'STORE'});
 					if (usesFolderPicker && directoryHandle) {
 						await writeBlobToDirectory(directoryHandle, zipName, zipBlob);
 					} else {
 						downloadBlob(zipBlob, zipName);
 						await new Promise(function (resolve) { setTimeout(resolve, 300); });
 					}
+					exportedImages += addedCards;
 					exportedZipCount++;
 				}
 			}
+			return retryEntries;
+		}
 
-			await restoreSelectedCSVCard(selectedRowIndex, selectedFace);
+		try {
+			if (usesFolderPicker) {
+				try {
+					status.textContent = 'Choose the folder where the chunk ZIP files should be saved.';
+					directoryHandle = await window.showDirectoryPicker({mode:'readwrite'});
+				} catch (error) {
+					if (error && error.name === 'AbortError') {
+						status.textContent = 'Batch export canceled.';
+						return;
+					}
+					console.warn('Folder picker unavailable; using browser downloads instead.', error);
+					usesFolderPicker = false;
+				}
+			}
+			var retryEntries = await runPass(entries, DEFAULT_BATCH_REDUCTION, false);
+			if (retryEntries.length) {
+				var maximum = Math.max.apply(null, retryEntries.map(function (entry) {
+					return Math.max.apply(null, entry.failures.map(function (failure) { return failure.reduction; }));
+				}));
+				status.textContent = 'Initial batch complete. ' + exportedImages + ' exported; ' + retryEntries.length + ' font-size retry candidate(s).';
+				var limit = await askBatchRetry(retryEntries, preflight.failures,
+					preflight.validationFailures.concat(failedCards), exportedImages);
+				retrySummary = {maximum:maximum, limit:limit, recovered:0, count:retryEntries.length};
+				if (limit !== null) {
+					var retryIdentities = new Set(retryEntries.map(function (entry) {
+						return entry.identity.rowIndex + ':' + entry.identity.faceKey;
+					}));
+					preflight.failures = preflight.failures.filter(function (failure) {
+						return !retryIdentities.has(failure.rowIndex + ':' + failure.faceKey);
+					});
+					var exportedBeforeRetry = exportedImages;
+					await runPass(retryEntries, limit, true);
+					retrySummary.recovered = exportedImages - exportedBeforeRetry;
+				}
+			}
 			var hasReportContent = preflight.failures.length || preflight.validationFailures.length ||
-				failedCards.length || warningCards.length;
+				failedCards.length || warningCards.length || retrySummary;
 			if (hasReportContent) {
-				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards);
+				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary);
 				var reportBlob = new Blob([reportText], {type:'text/plain;charset=utf-8'});
 				var reportName = 'CSV Batch Export Report.txt';
 				if (usesFolderPicker && directoryHandle) {
@@ -2153,25 +2182,19 @@
 				}
 			}
 			var skippedImages = totalCards - exportedImages;
-			var resultMessage = 'Finished: ' + exportedImages + ' image(s) exported across ' +
-				exportedZipCount + ' ZIP file(s).';
-			if (skippedImages) {
-				resultMessage += ' Skipped ' + skippedImages + ' image(s); see CSV Batch Export Report.txt for details.';
-			}
-			if (failedCards.length) {
-				resultMessage += ' Render failures: ' + failedCards.length + '.';
-			}
-			if (warningCards.length) {
-				resultMessage += ' Text warnings: ' + warningCards.length + '.';
-			}
-			if (!usesFolderPicker && exportedZipCount > 1) {
-				resultMessage += ' If Edge blocked some ZIPs, allow multiple downloads and run the export again.';
-			}
+			var resultMessage = 'Finished: ' + exportedImages + ' image(s) exported across ' + exportedZipCount + ' ZIP file(s).';
+			if (retrySummary && retrySummary.limit !== null) resultMessage += ' Recovered ' + retrySummary.recovered + ' image(s) in retry ZIPs.';
+			if (skippedImages) resultMessage += ' Skipped ' + skippedImages + ' image(s); see CSV Batch Export Report.txt for details.';
+			if (failedCards.length) resultMessage += ' Render failures: ' + failedCards.length + '.';
+			if (warningCards.length) resultMessage += ' Text warnings: ' + warningCards.length + '.';
+			if (!usesFolderPicker && exportedZipCount > 1) resultMessage += ' Allow multiple downloads if your browser blocks ZIPs.';
 			status.textContent = resultMessage;
 		} catch (error) {
 			console.error('CSV batch export failed:', error);
 			status.textContent = error.message || 'CSV batch export failed.';
 		} finally {
+			try { await restoreSelectedCSVCard(selectedRowIndex, selectedFace); }
+			catch (error) { console.warn('Could not restore selected CSV preview:', error); }
 			button.disabled = false;
 		}
 	}
