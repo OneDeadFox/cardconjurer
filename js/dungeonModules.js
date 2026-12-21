@@ -284,11 +284,22 @@
 	function snapshot() { return typeof createDesignStateSnapshot==='function'?createDesignStateSnapshot():null; }
 	function commit(before,label) { if (before && typeof commitDesignUndoSnapshot==='function') commitDesignUndoSnapshot(before,label); }
 	function field(room) { return card.text?.[room.textKey]; }
+	// Older projects saved centered text on each textbox without an explicit
+	// room alignment setting. Treat those as the new left-aligned default.
+	function roomAlignment(room) {
+		return ['left','center','right'].includes(room?.textAlignment)?room.textAlignment:'left';
+	}
+	function setAlignment(value) {
+		if(!['left','center','right'].includes(value)||!modules().length)return;
+		var before=snapshot();
+		modules().forEach(function(room){room.textAlignment=value;syncRoom(room);});
+		render();commit(before,'Set dungeon room text alignment');
+	}
 	function addRoom(bounds,name,text) {
 		var key='dungeonRoomModule'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-		var room={id:id(),name:name||'Room '+(modules().length+1),bounds:bounds,textKey:key};
+		var room={id:id(),name:name||'Room '+(modules().length+1),bounds:bounds,textKey:key,textAlignment:roomAlignment(selected())};
 		modules().push(room);selectedId=room.id;
-		var definition={};definition[key]={name:room.name,text:text||room.name+'{lns}{fontmplantin}{fontsize-8}Effect.',x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height,font:'mplantin',size:.0324,align:'center',customField:true};
+		var definition={};definition[key]={name:room.name,text:text||room.name+'{lns}{fontmplantin}{fontsize-8}Effect.',x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height,font:'mplantin',size:.0324,align:roomAlignment(room),customField:true};
 		loadTextOptions(definition,false);
 		syncRoom(room);
 		return room;
@@ -332,7 +343,7 @@
 			numbers.forEach(function(number,column){
 				var original=row[column]||row[0],room=JSON.parse(JSON.stringify(original)),isNew=!row[column];
 				if(isNew){room.id=rowId+'-right';room.textKey=original.textKey+'Right';delete room.cornerStyles;}
-				var text=JSON.parse(JSON.stringify(data.text[original.textKey]||{size:.0324,align:'center',customField:true}));
+				var text=JSON.parse(JSON.stringify(data.text[original.textKey]||{size:.0324,align:roomAlignment(room),customField:true}));
 				room.name='Room '+(next.length+1);room.csvRowId=rowId;room.csvRowBounds={x:x,width:right-x};room.csvAbility=number;
 				room.bounds={x:x+column*(right-x)/numbers.length,y:y,width:(right-x)/numbers.length,height:h};
 				if(room.geometryLocked)room.lockedBounds=JSON.parse(JSON.stringify(room.bounds));
@@ -383,7 +394,8 @@
 		render();commit(before,all?'Set padding for all dungeon rooms':'Set room padding');
 	}
 	function syncRoom(room,data=card) {
-		var box=room.bounds,text=data.text?.[room.textKey];if(!text)return;var pad=roomPadding(room,data);
+		var box=room.bounds,text=data.text?.[room.textKey];if(!text)return;
+		text.align=roomAlignment(room);var pad=roomPadding(room,data);
 		if(pad.auto&&window.RulesRange?.measureModuleText){
 			var width=Math.max(10,box.width*data.width-2*pad.x),measured=RulesRange.measureModuleText(text,width,Number(text.rangeFontReduction)||0);
 			var extra=Math.max(0,box.height*data.height-pad.top-pad.bottom-measured)/2;
@@ -626,6 +638,7 @@
 		list.value=selectedId;
 		var p=room?{x:room.bounds.x*card.width,y:room.bounds.y*card.height,w:room.bounds.width*card.width,h:room.bounds.height*card.height}:null;
 		panel.querySelector('#dungeon-module-name').value=room?.name||'';
+		panel.querySelector('#dungeon-room-alignment').value=roomAlignment(room);
 		panel.querySelector('#dungeon-room-lock').checked=!!room?.geometryLocked;
 		['x','y','w','h'].forEach(function(axis){panel.querySelector('#dungeon-module-'+axis).disabled=!!room?.geometryLocked;});
 		panel.querySelector('#dungeon-room-padding').value=room?Math.round(roomPadding(room).value*10)/10:0;
@@ -649,9 +662,10 @@
 		if(color&&!color.dataset.moduleColorReady){color.dataset.moduleColorReady='true';color.addEventListener('change',function(){if(card.version==='dungeonModules')card.dungeonWallColor=color.value;});}
 		if(existing){existing.hidden=false;refresh();return;}
 		var panel=document.createElement('div');panel.id='dungeon-modules-panel';panel.className='readable-background padding margin-bottom';
-		panel.innerHTML='<h4>Room modules (prototype)</h4><p>Rooms have free-form dimensions in card pixels. Drag in Frame Design; nearby walls snap together. Only upper and lower shared walls gain a doorway.</p><label><input type="checkbox" id="dungeon-layout-lock"> Lock dungeon layout</label><p>Prevents loading a replacement frame layout. Adding frame elements always keeps the dungeon.</p><label><input type="checkbox" id="dungeon-module-height-lock"> Lock overall dungeon height</label><p id="dungeon-module-height-info"></p><label><input type="checkbox" id="dungeon-module-auto-fit"> Auto-fit room heights and use a uniform text size</label><p id="dungeon-module-fit-status"></p><select id="dungeon-module-list" class="input" size="7"></select><label>Name <input id="dungeon-module-name" class="input"></label><label><input type="checkbox" id="dungeon-room-lock"> Lock selected room position and size</label><label>Selected room padding (px)<input id="dungeon-room-padding" type="number" min="0" step="1" class="input"></label><label>All-room padding (px)<input id="dungeon-all-padding" type="number" min="0" step="1" class="input"></label><button id="dungeon-apply-padding" type="button">Apply padding to all rooms</button><h5>Vertical padding (overrides base padding)</h5><label>Selected room: top padding (px)<input id="dungeon-room-top" type="number" min="0" step="1" class="input"></label><label>Selected room: bottom padding (px)<input id="dungeon-room-bottom" type="number" min="0" step="1" class="input"></label><label><input id="dungeon-room-distribute" type="checkbox"> Selected room: distribute extra vertical space evenly</label><label>All rooms: top padding (px)<input id="dungeon-all-top" type="number" min="0" step="1" class="input"></label><label>All rooms: bottom padding (px)<input id="dungeon-all-bottom" type="number" min="0" step="1" class="input"></label><label><input id="dungeon-all-distribute" type="checkbox"> All rooms: distribute extra vertical space evenly</label><button id="dungeon-apply-vertical" type="button">Apply vertical padding to all rooms</button><p>Top and bottom values are minimum padding when redistribution is enabled.</p><div class="dungeon-module-coordinates"><label>X (px) <input type="number" step="0.1" id="dungeon-module-x" class="input"></label><label>Y (px) <input type="number" step="0.1" id="dungeon-module-y" class="input"></label><label>Width (px) <input type="number" step="0.1" min="20" id="dungeon-module-w" class="input"></label><label>Height (px) <input type="number" step="0.1" min="20" id="dungeon-module-h" class="input"></label></div><button type="button" id="dungeon-module-add">Add room</button> <button type="button" id="dungeon-module-copy">Duplicate room</button> <button type="button" id="dungeon-module-remove">Delete room</button><hr><label>Wall texture <input type="file" id="dungeon-module-texture" accept="image/*" class="input"></label><button type="button" id="dungeon-module-texture-clear">Remove uploaded texture</button><p>Upload a full-card image; its colors fill the walls while the wall outlines stay on top. Large images can exceed browser save storage.</p>';
+		panel.innerHTML='<h4>Room modules (prototype)</h4><p>Rooms have free-form dimensions in card pixels. Drag in Frame Design; nearby walls snap together. Only upper and lower shared walls gain a doorway.</p><label><input type="checkbox" id="dungeon-layout-lock"> Lock dungeon layout</label><p>Prevents loading a replacement frame layout. Adding frame elements always keeps the dungeon.</p><label><input type="checkbox" id="dungeon-module-height-lock"> Lock overall dungeon height</label><p id="dungeon-module-height-info"></p><label><input type="checkbox" id="dungeon-module-auto-fit"> Auto-fit room heights and use a uniform text size</label><p id="dungeon-module-fit-status"></p><select id="dungeon-module-list" class="input" size="7"></select><label>Name <input id="dungeon-module-name" class="input"></label><label>Room text alignment (all rooms)<select id="dungeon-room-alignment" class="input"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label><label><input type="checkbox" id="dungeon-room-lock"> Lock selected room position and size</label><label>Selected room padding (px)<input id="dungeon-room-padding" type="number" min="0" step="1" class="input"></label><label>All-room padding (px)<input id="dungeon-all-padding" type="number" min="0" step="1" class="input"></label><button id="dungeon-apply-padding" type="button">Apply padding to all rooms</button><h5>Vertical padding (overrides base padding)</h5><label>Selected room: top padding (px)<input id="dungeon-room-top" type="number" min="0" step="1" class="input"></label><label>Selected room: bottom padding (px)<input id="dungeon-room-bottom" type="number" min="0" step="1" class="input"></label><label><input id="dungeon-room-distribute" type="checkbox"> Selected room: distribute extra vertical space evenly</label><label>All rooms: top padding (px)<input id="dungeon-all-top" type="number" min="0" step="1" class="input"></label><label>All rooms: bottom padding (px)<input id="dungeon-all-bottom" type="number" min="0" step="1" class="input"></label><label><input id="dungeon-all-distribute" type="checkbox"> All rooms: distribute extra vertical space evenly</label><button id="dungeon-apply-vertical" type="button">Apply vertical padding to all rooms</button><p>Top and bottom values are minimum padding when redistribution is enabled.</p><div class="dungeon-module-coordinates"><label>X (px) <input type="number" step="0.1" id="dungeon-module-x" class="input"></label><label>Y (px) <input type="number" step="0.1" id="dungeon-module-y" class="input"></label><label>Width (px) <input type="number" step="0.1" min="20" id="dungeon-module-w" class="input"></label><label>Height (px) <input type="number" step="0.1" min="20" id="dungeon-module-h" class="input"></label></div><button type="button" id="dungeon-module-add">Add room</button> <button type="button" id="dungeon-module-copy">Duplicate room</button> <button type="button" id="dungeon-module-remove">Delete room</button><hr><label>Wall texture <input type="file" id="dungeon-module-texture" accept="image/*" class="input"></label><button type="button" id="dungeon-module-texture-clear">Remove uploaded texture</button><p>Upload a full-card image; its colors fill the walls while the wall outlines stay on top. Large images can exceed browser save storage.</p>';
 		var destination=document.querySelector('#frame-design-dungeon-slot');if(destination)destination.appendChild(panel);else tab.prepend(panel);
 		panel.querySelector('#dungeon-room-lock').onchange=function(){setRoomLock(this.checked);};
+		panel.querySelector('#dungeon-room-alignment').onchange=function(){setAlignment(this.value);};
 		function applyVertical(scope){setVerticalPadding(panel.querySelector('#dungeon-'+scope+'-top').value,panel.querySelector('#dungeon-'+scope+'-bottom').value,panel.querySelector('#dungeon-'+scope+'-distribute').checked,scope==='all');}
 		['top','bottom','distribute'].forEach(function(key){panel.querySelector('#dungeon-room-'+key).onchange=function(){applyVertical('room');};});
 		panel.querySelector('#dungeon-apply-vertical').onclick=function(){applyVertical('all');};
@@ -671,5 +685,5 @@
 		refresh();
 	}
 	function remove(roomId) { var before=snapshot(),index=modules().findIndex(function(room){return room.id===roomId;});if(index<0)return;var room=modules().splice(index,1)[0];delete card.text[room.textKey];selectedId=modules()[Math.min(index,modules().length-1)]?.id||'';loadTextOptions(card.text,true);render();commit(before,'Delete dungeon room'); }
-	window.DungeonModules={capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,toGrid:toGrid,grid:grid};
+	window.DungeonModules={capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setAlignment:setAlignment,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,toGrid:toGrid,grid:grid};
 })();
