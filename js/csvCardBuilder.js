@@ -1773,6 +1773,32 @@
 		await writable.close();
 	}
 
+	var DEFAULT_BATCH_REDUCTION = 27;
+	var FLAVOR_REMOVAL_REDUCTION = 29;
+
+	function removeOverLimitFlavor(textFields, fits) {
+		var removed = [];
+		var seen = new Set();
+		(fits || []).forEach(function (fit) {
+			if (!fit || !(fit.reduction > FLAVOR_REMOVAL_REDUCTION) || seen.has(fit.key)) return;
+			var field = textFields && textFields[fit.key];
+			if (!field || field.hidden) return;
+			var original = String(field.text || '');
+			// The CSV builder stores flavor after a renderer-recognized delimiter.
+			// Match the first delimiter so the italic text and its divider disappear.
+			var marker = /\{(?:old)?flavor\}|\/\/\//i.exec(original);
+			if (!marker) return;
+			var rules = original.slice(0, marker.index).trimEnd();
+			var flavor = original.slice(marker.index + marker[0].length).trim();
+			// Do not remove flavor-only text or an empty flavor separator.
+			if (!rules.trim() || !flavor) return;
+			field.text = rules;
+			seen.add(fit.key);
+			removed.push({field:fit.label || fit.key, key:fit.key, reduction:fit.reduction});
+		});
+		return removed;
+	}
+
 	async function prepareBatchCard(job, face) {
 		var renderResult = renderResultForFace(job.result, face);
 		await applyPreviewToCurrentCard(renderResult);
@@ -1781,13 +1807,24 @@
 				requestAnimationFrame(resolve);
 			});
 		});
+		// Work on the fully mapped live text, not the CSV or the saved project.
+		// This also handles alternate faces and numbered rules boxes.
+		var removedFlavor = removeOverLimitFlavor(card.text, window.CardTextFitResults);
+		if (removedFlavor.length) {
+			await drawText();
+			var selectedKey = Object.keys(card.text)[selectedTextIndex] || Object.keys(card.text)[0];
+			if (selectedKey) setInputValue('#text-editor', card.text[selectedKey].text || '');
+			await new Promise(function (resolve) {
+				requestAnimationFrame(function () {
+					requestAnimationFrame(resolve);
+				});
+			});
+		}
 		if (typeof drawCard === 'function') {
 			drawCard();
 		}
-		return renderResult;
+		return removedFlavor;
 	}
-
-	var DEFAULT_BATCH_REDUCTION = 27;
 
 	function facesForResult(result) {
 		return result.transform ? ['front', 'back'] : ['single'];
@@ -2091,7 +2128,7 @@
 					status.textContent = (isRetry ? 'Retrying ' : 'Rendering ') + (completed + 1) +
 						' of ' + passTotal + ': ' + identity.name + ' (' + identity.face + ')…';
 					try {
-						await prepareBatchCard(entry.job, entry.face);
+						var removedFlavor = await prepareBatchCard(entry.job, entry.face);
 						var failures = currentMinimumTextFailures(identity, limit);
 						if (failures.length) {
 							preflight.failures.push.apply(preflight.failures, failures);
@@ -2102,6 +2139,12 @@
 							var pngBlob = await canvasToBlob(cardImageExportCanvas());
 							var warnings = (window.CardTextCollisionWarnings || []).filter(function (warning) {
 								return !/CSV production limit is −27 px\.$/.test(warning);
+							});
+							removedFlavor.forEach(function (removal) {
+								var fitted = (window.CardTextFitResults || []).find(function (fit) { return fit.key === removal.key; });
+								warnings.push(removal.field + ': flavor text removed automatically (original reduction −' +
+									removal.reduction + ' px exceeded −' + FLAVOR_REMOVAL_REDUCTION + ' px' +
+									(fitted ? '; new reduction −' + fitted.reduction + ' px' : '') + ').');
 							});
 							if (warnings.length) {
 								warningCards.push(Object.assign({}, identity, {message:warnings.join(' ')}));
