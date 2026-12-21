@@ -122,7 +122,7 @@
 	function applyEditor(event) {
 		if(!editorArea||!event?.target)return;
 		var id=event.target.id,range=editorArea.kind==='rulesRange'?rangeFor(editorArea):null,target=boundsFor(editorArea);
-		if(id==='canvas-element-text'&&editorArea.kind==='text'){target.text=event.target.value;window.RulesRange?.syncElements();drawTextBuffer();return;}
+		if(id==='canvas-element-text'&&editorArea.kind==='text'){target.text=normalizeCardTextWhitespace(event.target.value);event.target.value=target.text;window.RulesRange?.syncElements();drawTextBuffer();return;}
 		var geometry={ 'canvas-element-x':'x','canvas-element-y':'y','canvas-element-width':'width','canvas-element-height':'height' };
 		if(geometry[id]){
 			var axis=geometry[id],value=Number(event.target.value),size=axis==='x'||axis==='width'?card.width:card.height;

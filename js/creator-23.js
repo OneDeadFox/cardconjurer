@@ -2614,6 +2614,7 @@ function loadTextOptions(textObject, replace=true) {
 		} else if (savedTextContents[item[0]]) {
 			card.text[item[0]].text = savedTextContents[item[0]];
 		}
+		card.text[item[0]].text = normalizeCardTextWhitespace(card.text[item[0]].text);
 		var textOptionElement = document.createElement('h4');
 		textOptionElement.innerHTML = item[1].name;
 		textOptionElement.classList = 'selectable text-option'
@@ -2651,8 +2652,12 @@ function snapEditedElement(bounds,kind,key) {
 function restoreCurrentTextboxDefault() {
 	restoreSelectedTextFieldDefaults();
 }
+// Normalize authored card text, not formatting commands or internal layout labels.
+function normalizeCardTextWhitespace(value) {
+	return String(value ?? '').replace(/\r\n?/g, '\n').replace(/[^\S\n]+$/gm, '').replace(/^\n+|\n+$/g, '');
+}
 function textEdited() {
-	card.text[Object.keys(card.text)[selectedTextIndex]].text = curlyQuotes(document.querySelector('#text-editor').value);
+	card.text[Object.keys(card.text)[selectedTextIndex]].text = normalizeCardTextWhitespace(curlyQuotes(document.querySelector('#text-editor').value));
 	if (window.RulesRange) RulesRange.reflowForText(Object.keys(card.text)[selectedTextIndex]);
 	drawTextBuffer();
 	autoFrameBuffer();
@@ -3138,6 +3143,9 @@ async function drawTextOnce() {
 	// Image loads can request a redraw before the initial frame defines text.
 	// Leave it unset so the frame pack can still initialize its defaults.
 	if (!card || !card.text) return;
+	for (const field of Object.values(card.text)) {
+		if (typeof field.text === 'string') field.text = normalizeCardTextWhitespace(field.text);
+	}
 	// Fit against the real font metrics rather than a temporary fallback font.
 	if(document.fonts?.load){const fonts=new Set(['mplantin']);for(const field of Object.values(card.text)){if(field.font)fonts.add(field.font);for(const match of String(field.text||'').matchAll(/\{font([a-z][a-z0-9_-]*)\}/gi))fonts.add(match[1]);}await Promise.all([...fonts].map(font=>document.fonts.load('16px "'+font+'"')));}
 	window.FrameTextPresets?.sync();
@@ -3351,6 +3359,11 @@ function writeText(textObject, targetContext) {
 	if (textObject.rangeUniformTextSize && !textObject.rangeClip) collisionMinimumTextSize = startingTextSize;
 	var collisionFit = getCardTextCollisionFit(textObject, textWidth, textHeight);
 	var dungeonVerticalArea=card.version==='dungeonModules'&&window.DungeonModules?.textVerticalArea(textObject);
+	// Ordinary horizontal rules use visible ink, not the final empty line advance.
+	// Leave special/rotated/explicitly shifted layouts on their existing path.
+	var rulesInkFit = collisionFit.role === 'rules' && !dungeonVerticalArea && !textObject.oneLine &&
+		!textObject.rotation && !textObject.arcRadius && !textObject.vertical && !textObject.rangeClip &&
+		!textObject.noVerticalCenter && !/(?:\/\/\/|\{(?:up|down|permashift|ptshift|rotate|roll|bar|flavor|oldflavor|divider|indent|\/indent))/i.test(String(textObject.text||''));
 	var collisionFitFailed = false;
 	// Empty fields need no line height and must not constrain shared font fitting.
 	if (!String(textObject.text || '').trim()) {
@@ -3373,7 +3386,7 @@ function writeText(textObject, targetContext) {
 	lineCanvas.height = startingTextSize + 2 * canvasMargin;
 	//Preps the text string
 	var splitString = '6GJt7eL8';
-	var rawText = textObject.text
+	var rawText = cardTextObjectKey(textObject) ? normalizeCardTextWhitespace(textObject.text) : String(textObject.text || '');
 	if (document.querySelector('#hide-reminder-text').checked && textObject.name && textObject.name != 'Title' && textObject.name != 'Type' && textObject.name != 'Mana Cost' && textObject.name != 'Power/Toughness') {
 		var rulesText = rawText;
 		var flavorText = '';
@@ -3988,7 +4001,7 @@ function writeText(textObject, targetContext) {
 						shadowOffsetY: textShadowOffsetY,
 						shadowBlur: textShadowBlur
 					});
-					if(dungeonVerticalArea){lineInkTop=Math.min(lineInkTop,manaSymbolY-canvasMargin);lineInkBottom=Math.max(lineInkBottom,manaSymbolY-canvasMargin+manaSymbolHeight);}
+					if(dungeonVerticalArea||rulesInkFit){lineInkTop=Math.min(lineInkTop,manaSymbolY-canvasMargin);lineInkBottom=Math.max(lineInkBottom,manaSymbolY-canvasMargin+manaSymbolHeight);}
 					currentX += manaSymbolWidth + manaSymbolSpacing * 2;
 
 					manaSymbolColor = origManaSymbolColor;
@@ -4163,6 +4176,10 @@ function writeText(textObject, targetContext) {
 			//if the word goes past the max line width, go to the next line
 			// An oversized word on an empty line must not create a blank line.
 			// Spaces may wrap a populated line; exact-width words already fit.
+			// A separator at the edge is not its own line, and should never
+			// force an extra wrap before the next word or paragraph break.
+			if (wordToWrite === ' ' && !textOneLine && !textObject.vertical && !textArcRadius &&
+				lineContext.measureText(wordToWrite).width + currentX > lineWidth + .01) wordToWrite = null;
 			if (wordToWrite && lineContext.measureText(wordToWrite).width + currentX > lineWidth + .01 && textArcRadius == 0 &&
 				(textOneLine || currentX > startingCurrentX)) {
 				if (textOneLine && startingTextSize > collisionMinimumTextSize) {
@@ -4194,7 +4211,7 @@ function writeText(textObject, targetContext) {
 				}
 				paragraphContext.drawImage(lineCanvas, horizontalAdjust, currentY);
 				if (currentX > startingCurrentX) {
-					var inkBounds = dungeonVerticalArea&&Number.isFinite(lineInkTop)?{top:lineInkTop,bottom:lineInkBottom}:cardTextInkBounds(lineContext, textSize);
+					var inkBounds = (dungeonVerticalArea||rulesInkFit)&&Number.isFinite(lineInkTop)?{top:lineInkTop,bottom:lineInkBottom}:cardTextInkBounds(lineContext, textSize);
 					renderedLines.push({left:horizontalAdjust + startingCurrentX, right:horizontalAdjust + currentX,
 						top:currentY + inkBounds.top, bottom:currentY + inkBounds.bottom});
 				}
@@ -4257,7 +4274,7 @@ function writeText(textObject, targetContext) {
 					lineContext.restore();
 				}
 
-				if(dungeonVerticalArea&&wordToWrite.trim()){
+				if((dungeonVerticalArea||rulesInkFit)&&wordToWrite.trim()){
 					var wordMetrics=lineContext.measureText(wordToWrite),fallbackInk=cardTextInkBounds(lineContext,textSize);
 					lineInkTop=Math.min(lineInkTop,lineY+(Number.isFinite(wordMetrics.actualBoundingBoxAscent)?textSize*textFontHeightRatio-wordMetrics.actualBoundingBoxAscent:fallbackInk.top));
 					lineInkBottom=Math.max(lineInkBottom,lineY+(Number.isFinite(wordMetrics.actualBoundingBoxDescent)?textSize*textFontHeightRatio+wordMetrics.actualBoundingBoxDescent:fallbackInk.bottom));
@@ -4268,7 +4285,7 @@ function writeText(textObject, targetContext) {
 					currentX += lineContext.measureText(wordToWrite).width;
 				}
 			}
-			if (currentY > textHeight && textBounded && !textOneLine && textArcRadius == 0) {
+			if (!rulesInkFit && currentY > textHeight && textBounded && !textOneLine && textArcRadius == 0) {
 				if (startingTextSize > collisionMinimumTextSize) {
 					// Does not fit above the active neighboring field. Retry at
 					// a smaller size until it fits; CSV checks the final reduction.
@@ -4284,6 +4301,19 @@ function writeText(textObject, targetContext) {
 				var verticalAdjust = 0;
 				if (!textObject.noVerticalCenter) {
 					verticalAdjust = Math.max(0, (textHeight - currentY + textSize * 0.15) / 2);
+				}
+				if (rulesInkFit && renderedLines.length) {
+					var inkTop = Math.min(...renderedLines.map(line => line.top));
+					var inkBottom = Math.max(...renderedLines.map(line => line.bottom));
+					if (inkBottom - inkTop > textHeight + .5) {
+						if (startingTextSize > collisionMinimumTextSize) {
+							startingTextSize = Math.max(collisionMinimumTextSize, startingTextSize - 1);
+							wrapOffset = null; triedWrapOffsets = []; continue outerloop;
+						}
+						collisionFitFailed = true;
+					} else {
+						verticalAdjust = (textHeight - inkTop - inkBottom) / 2;
+					}
 				}
 				// Dungeon rooms balance visible ink inside their safe padded area,
 				// rather than centering the nominal line advances over a doorway.
@@ -4316,6 +4346,14 @@ function writeText(textObject, targetContext) {
 					collisionFit.restricted = true;
 					if (wrapOffset === null && !textOneLine && !textObject.vertical && !textArcRadius &&
 						textAlign === 'left' && textJustify === 'left') {
+						wrapOffset = verticalAdjust;
+						continue outerloop;
+					}
+					// A new line wrap can change the centered Y and clear the
+					// obstacle at the same size. Try that position before shrinking.
+					if (wrapEnabled && Math.abs(wrapOffset - verticalAdjust) > .5 &&
+						triedWrapOffsets.length < 6 && !triedWrapOffsets.some(y => Math.abs(y - verticalAdjust) <= .5)) {
+						triedWrapOffsets.push(wrapOffset);
 						wrapOffset = verticalAdjust;
 						continue outerloop;
 					}

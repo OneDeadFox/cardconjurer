@@ -657,7 +657,7 @@
 			}
 			return;
 		}
-		field.text = value;
+		field.text = normalizeCardTextWhitespace(value);
 	}
 
 	function numberedAbilityFieldIndex(key, textbox) {

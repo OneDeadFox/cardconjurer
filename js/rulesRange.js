@@ -160,7 +160,7 @@
 		return bounds;
 	}
 	function measureModuleText(field,width,reduction){
-		var content=String(field.text||'').replace(/\{(?:lns|line|br|bar)\}/gi,'\n').replace(/\{[^{}]*\}/g,'').replace(/~/g,card.text?.title?.text||'');
+		var content=normalizeCardTextWhitespace(field.text).replace(/\{(?:lns|line|br|bar)\}/gi,'\n').replace(/\{[^{}]*\}/g,'').replace(/~/g,card.text?.title?.text||'');
 		if(!content.trim())return 0;
 		var size=Math.max(1,(Number(field.size)||.038)*card.height+(parseInt(field.fontSize||'0',10)||0)-reduction);
 		var context=measureModuleText.context||(measureModuleText.context=document.createElement('canvas').getContext('2d'));
@@ -168,7 +168,7 @@
 		var lines=0;content.split(/\n/).forEach(function(paragraph){var line='',words=paragraph.split(/\s+/);words.forEach(function(word){if(!word)return;var next=line?line+' '+word:word;if(context.measureText(next).width>width&&line){lines++;line=word;}else line=next;});lines++;});
 		return Math.ceil(lines*size*(1.15+(Number(field.lineSpacing)||0)) + size*.2);
 	}
-	function measureSingleLine(field,reduction){var content=String(field.text||'').replace(/\{[^{}]*\}/g,'◆');var size=Math.max(1,(Number(field.size)||.038)*card.height+(parseInt(field.fontSize||'0',10)||0)-reduction),context=measureModuleText.context||(measureModuleText.context=document.createElement('canvas').getContext('2d'));context.font=(field.fontStyle||'')+' '+size+'px '+(field.font||'mplantin');return context.measureText(content).width;}
+	function measureSingleLine(field,reduction){var content=normalizeCardTextWhitespace(field.text).replace(/\{[^{}]*\}/g,'◆');var size=Math.max(1,(Number(field.size)||.038)*card.height+(parseInt(field.fontSize||'0',10)||0)-reduction),context=measureModuleText.context||(measureModuleText.context=document.createElement('canvas').getContext('2d'));context.font=(field.fontStyle||'')+' '+size+'px '+(field.font||'mplantin');return context.measureText(content).width;}
 	function moduleMinimum(module,axis,reduction,uniformAdjustments){
 		var minimum=10;
 		module.elements.forEach(function(entry){var field=elementTarget(entry),offset=entry.offset;if(!field||!offset)return;
