@@ -3,6 +3,7 @@
 
 	var state = {
 		fileName: '',
+		encoding: '',
 		headers: [],
 		rows: [],
 		mappings: [],
@@ -291,6 +292,39 @@
 		return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
 	}
 
+	// Excel's legacy CSV export uses Windows-1252, whereas CSV UTF-8 uses
+	// UTF-8 (often with a BOM). File.text() silently substitutes U+FFFD for
+	// invalid UTF-8 bytes, destroying smart quotes and other punctuation.
+	function decodeCSVBytes(buffer) {
+		var bytes = new Uint8Array(buffer);
+		var encoding = '';
+		if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) encoding = 'utf-8';
+		else if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le';
+		else if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
+		var decoded;
+		if (encoding) {
+			try {
+				decoded = new TextDecoder(encoding, {fatal:true}).decode(bytes);
+			} catch (error) {
+				throw new Error('The CSV has invalid ' + encoding + ' data. Re-export the original spreadsheet as CSV UTF-8.');
+			}
+		} else {
+			try {
+				decoded = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
+				encoding = 'utf-8';
+			} catch (error) {
+				decoded = new TextDecoder('windows-1252', {fatal:true}).decode(bytes);
+				encoding = 'windows-1252';
+			}
+		}
+		// A NUL is not meaningful in a card CSV and usually indicates a
+		// binary file or an unsupported encoding, such as BOM-less UTF-16.
+		if (decoded.includes('\u0000')) {
+			throw new Error('The CSV contains unexpected null characters. Re-export the original spreadsheet as CSV UTF-8.');
+		}
+		return {text:decoded, encoding:encoding};
+	}
+
 	function parseCSV(text) {
 		var rows = [];
 		var row = [];
@@ -376,6 +410,7 @@
 		var seenHeaders = {};
 
 		headers.forEach(function (header, index) {
+			if (header.includes('\uFFFD')) errors.push('Column ' + (index + 1) + ' has a damaged header (replacement character). Re-export the original spreadsheet as CSV UTF-8.');
 			if (!header) {
 				errors.push('Column ' + (index + 1) + ' has a blank header.');
 				return;
@@ -754,6 +789,13 @@
 		var frameVariantIndex = getMappedColumn('field:frameVariant');
 
 		state.rows.forEach(function (row, index) {
+			// Do not silently print already-corrupted characters in mapped fields.
+			row.forEach(function (value, columnIndex) {
+				var target = state.mappings[columnIndex];
+				if (target && target !== 'ignore' && target !== 'metadata' && String(value).includes('\uFFFD')) {
+					errors.push('Row ' + (index + 2) + ' has a damaged character in "' + state.headers[columnIndex] + '". Re-export the original spreadsheet as CSV UTF-8 or correct the source text.');
+				}
+			});
 			var transform = transformIndex === -1 ? false : parseBoolean(row[transformIndex]);
 			var flip = flipIndex === -1 ? false : parseBoolean(row[flipIndex]);
 			var templateName = templateIndex === -1 ? '' : String(row[templateIndex] || '').trim();
@@ -839,7 +881,7 @@
 		}
 
 		var errors = getValidationErrors();
-		status.textContent = state.fileName + ': ' + state.rows.length + ' card rows and ' + state.headers.length + ' columns detected. ' +
+		status.textContent = state.fileName + (state.encoding ? ' (' + state.encoding.toUpperCase() + ')' : '') + ': ' + state.rows.length + ' card rows and ' + state.headers.length + ' columns detected. ' +
 			(errors.length ? errors.length + ' issue(s) need attention.' : 'No validation issues found.');
 		renderErrors(errors);
 	}
@@ -851,6 +893,7 @@
 		}
 
 		state.fileName = file.name;
+		state.encoding = '';
 		state.headers = [];
 		state.rows = [];
 		state.mappings = [];
@@ -858,7 +901,9 @@
 		validateAndRenderStatus();
 
 		try {
-			var parsedRows = parseCSV(await file.text());
+			var decoded = decodeCSVBytes(await file.arrayBuffer());
+			state.encoding = decoded.encoding;
+			var parsedRows = parseCSV(decoded.text);
 			var data = makeStructuralData(parsedRows);
 			state.headers = data.headers;
 			state.rows = data.rows;
