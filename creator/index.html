@@ -1131,8 +1131,12 @@
 								<button class='input margin-bottom' onclick='CSVCardBuilder.captureTemplate();'>Capture Current Card as Fallback Template</button>
 								<h5 id='csv-template-status' class='padding margin-bottom input-description'>No fallback template captured. Rows with a saved Template name can still render.</h5>
 
-								<h5 class='padding margin-bottom input-description'>Generate all included rows and download one ZIP file per Player/Chunk value</h5>
+								<label for='csv-set-symbol-code' class='input-description'>Default set-symbol family / code</label>
+								<input id='csv-set-symbol-code' type='text' class='input margin-bottom' placeholder='e.g. DCC' aria-label='Default CSV set-symbol code'>
+								<h5 class='padding margin-bottom input-description'>Used when a row has no Set Code. Rarity selects its matching symbol.</h5>
+								<h5 class='padding margin-bottom input-description'>Check all included rows or export the card images.</h5>
 								<button id='csv-batch-export' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch();'>Generate and Download CSV Batch</button>
+								<button id='csv-batch-conformance' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch(true);'>Run Conformance Batch (Report Only)</button>
 								<progress id='csv-batch-progress' class='margin-bottom' max='1' value='0' style='width:100%;'></progress>
 								<h5 id='csv-batch-status' class='padding input-description'>Batch generation uses session memory and does not add cards to local storage.</h5>
 							</div>

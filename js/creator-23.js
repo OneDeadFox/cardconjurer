@@ -4870,22 +4870,34 @@ function uploadSetSymbol(imageSource, otherParams) {
 	ImageLoadTracker.track(imageSource);
 	return new Promise(function (resolve) {
 		var finished = false;
+		var resetPlacement = otherParams === 'resetSetSymbol';
 		function finish(loaded) {
-			if (finished) {
-				return;
-			}
+			if (finished) return;
 			finished = true;
+			setSymbol.removeEventListener('load', onLoad);
+			setSymbol.removeEventListener('error', onError);
+			try {
+				if (loaded && resetPlacement) resetSetSymbol();
+			} catch (error) {
+				console.warn('Set symbol placement failed:', error);
+				loaded = false;
+			}
 			resolve(loaded);
 		}
-		setSymbol.addEventListener('load', function () { finish(true); }, {once:true});
-		setSymbol.addEventListener('error', function () { finish(false); }, {once:true});
-		setSymbol.src = imageSource;
-		if (otherParams && otherParams == 'resetSetSymbol') {
-			setSymbol.onload = function() {
-				resetSetSymbol();
-				setSymbol.onload = setSymbolEdited;
-			};
+		function onLoad() { finish(setSymbol.naturalWidth > 0); }
+		function onError() { finish(false); }
+		// The same cached rarity symbol can be reused on consecutive CSV rows.
+		// In that case do not wait for a new load event that may not arrive.
+		var sameSource = false;
+		try { sameSource = setSymbol.src === new URL(imageSource, document.baseURI).href; } catch (_) {}
+		if (sameSource && setSymbol.complete && setSymbol.naturalWidth > 0) {
+			setSymbolEdited();
+			finish(true);
+			return;
 		}
+		setSymbol.addEventListener('load', onLoad);
+		setSymbol.addEventListener('error', onError);
+		setSymbol.src = imageSource;
 	});
 }
 
@@ -5201,8 +5213,7 @@ function drawPlacedImage(context, image, x, y, width, height, rotation) {
 	context.restore();
 }
 function drawSetSymbol(cardContext, setSymbol, bounds) {
-	if (bounds.hidden) return;
-	if (!bounds) return;
+	if (!bounds || bounds.hidden || !setSymbol.complete || !setSymbol.naturalWidth || !setSymbol.naturalHeight) return;
 	var symbolWidth = setSymbol.width * card.setSymbolZoom;
 	var symbolHeight = setSymbol.height * card.setSymbolZoom;
 	var x = scaleX(card.setSymbolX);

@@ -1556,37 +1556,65 @@
 		return 'c';
 	}
 
+	function initialCSVSetSymbolCode() {
+		var active = String(card?.setSymbolFamily || document.querySelector('#set-symbol-code')?.value || '').trim();
+		var selected = document.querySelector('#custom-set-symbol-list');
+		var collector = String(document.querySelector('#info-set')?.value || '').trim();
+		return active || (selected && !selected.disabled ? String(selected.value || '').trim() : '') ||
+			(collector.toLowerCase() === 'mtg' ? '' : collector);
+	}
+
+	function csvDefaultSetSymbolCode() {
+		var input = document.querySelector('#csv-set-symbol-code');
+		return String(input?.value || '').trim() || initialCSVSetSymbolCode();
+	}
+
+	function loadedCSVSetSymbol() {
+		var source = String(card.setSymbolSource || '');
+		return !!(card.setSymbolBounds && !card.setSymbolBounds.hidden &&
+			source && !/\/blank\.png(?:[?#]|$)/i.test(source) &&
+			typeof setSymbol !== 'undefined' && setSymbol.complete && setSymbol.naturalWidth > 0 &&
+			setSymbol.naturalHeight > 0 && Number(card.setSymbolZoom) > 0);
+	}
+
 	async function applyMappedSetSymbol(result) {
-		if(card.setSymbolBounds?.hidden){result.appliedSetSymbol='Removed in template';return;}
 		var codeInput = document.querySelector('#set-symbol-code');
 		var rarityInput = document.querySelector('#set-symbol-rarity');
 		var mappedCode = String(result.fields.setCode || '').trim();
-		var setCode = mappedCode || String(card.setSymbolFamily || (codeInput && codeInput.value) || '').trim();
+		var setCode = mappedCode || String(result.defaultSetSymbolCode || card.setSymbolFamily || '').trim();
 		var rarity = normalizeCSVSetSymbolRarity(result.fields.rarity || card.infoRarity || (rarityInput && rarityInput.value));
-		if (!setCode) {
-			result.appliedSetSymbol = 'Captured template symbol';
+		if (card.setSymbolBounds?.hidden) {
+			result.appliedSetSymbol = 'Removed in template';
+			if (setCode) result.warnings.push('Set symbol is intentionally hidden by the selected template.');
 			return;
 		}
-		if (codeInput) { codeInput.value = setCode; }
-		if (rarityInput) { rarityInput.value = rarity; }
+		if (!setCode) {
+			result.appliedSetSymbol = loadedCSVSetSymbol() ? 'Captured template symbol' : 'Not configured';
+			if (!loadedCSVSetSymbol()) result.warnings.push('No visible set symbol is configured. Enter a default set-symbol code in CSV Import or map the Set Code column.');
+			return;
+		}
+		if (codeInput) codeInput.value = setCode;
+		if (rarityInput) rarityInput.value = rarity;
+		var label = setCode.toUpperCase() + '-' + rarity.toUpperCase();
 		try {
-			if (window.FrameProjectStore && typeof FrameProjectStore.getCustomSetSymbolSource === 'function') {
-				var custom = await FrameProjectStore.getCustomSetSymbolSource(setCode, rarity);
-				if (custom) {
-					await FrameProjectStore.applyCustomSetSymbolFamily(setCode, rarity);
-					result.appliedSetSymbol = custom.family.toUpperCase() + '-' + custom.rarity.toUpperCase() + ' (custom)';
-					return;
+			if (!card.setSymbolBounds) throw new Error('The layout has no set-symbol bounds.');
+			var custom = window.FrameProjectStore && typeof FrameProjectStore.getCustomSetSymbolSource === 'function'
+				? await FrameProjectStore.getCustomSetSymbolSource(setCode, rarity) : null;
+			if (custom) {
+				await FrameProjectStore.applyCustomSetSymbolFamily(setCode, rarity);
+			} else {
+				if (typeof fetchSetSymbol !== 'function' || !(await fetchSetSymbol())) {
+					throw new Error('The symbol image was not found. Check the saved family and rarity.');
 				}
 			}
-			if (typeof fetchSetSymbol === 'function') {
-				var loaded = await fetchSetSymbol();
-				if (!loaded) {
-					throw new Error('The symbol image was not found.');
-				}
-				result.appliedSetSymbol = setCode.toUpperCase() + '-' + rarity.toUpperCase();
-			}
+			// Refit against the final frame layout, even when the same image was
+			// cached or reused for consecutive cards.
+			if (typeof resetSetSymbol === 'function') resetSetSymbol();
+			if (!loadedCSVSetSymbol()) throw new Error('The symbol has no visible image or valid placement.');
+			result.appliedSetSymbol = label + (custom ? ' (custom)' : '');
 		} catch (error) {
-			result.warnings.push('Set symbol ' + setCode.toUpperCase() + '-' + rarity.toUpperCase() + ' could not be loaded.');
+			result.setSymbolProblem = 'Set symbol ' + label + ' could not be loaded or displayed: ' + (error.message || 'unknown error');
+			result.warnings.push(result.setSymbolProblem);
 			result.appliedSetSymbol = 'Unavailable';
 		}
 	}
@@ -1626,6 +1654,7 @@
 	}
 
 	async function applyPreviewToCurrentCard(result) {
+		if (result.defaultSetSymbolCode === undefined) result.defaultSetSymbolCode = csvDefaultSetSymbolCode();
 		await applyNamedProjectTemplate(result);
 		await applyBuiltInFrameTemplate(result);
 		if(!result.appliedTemplateName){
@@ -1801,7 +1830,18 @@
 
 	async function prepareBatchCard(job, face) {
 		var renderResult = renderResultForFace(job.result, face);
+		renderResult.defaultSetSymbolCode = job.defaultSetSymbolCode;
 		await applyPreviewToCurrentCard(renderResult);
+		if (renderResult.setSymbolProblem) throw new Error(renderResult.setSymbolProblem);
+		// Named template loads do not always use the frame image tracker.
+		// Check their actual frame and mask images before declaring conformance.
+		for (var frame of card.frames || []) {
+			if (frame.image && frame.src && !frame.stretch) await waitForImage(frame.image, 'Frame "' + (frame.name || frame.src) + '"');
+			for (var mask of frame.masks || []) {
+				if (mask.image && mask.src) await waitForImage(mask.image, 'Mask "' + (mask.name || mask.src) + '"');
+			}
+		}
+		var originalFitWarnings = (window.CardTextCollisionWarnings || []).slice();
 		await new Promise(function (resolve) {
 			requestAnimationFrame(function () {
 				requestAnimationFrame(resolve);
@@ -1823,7 +1863,9 @@
 		if (typeof drawCard === 'function') {
 			drawCard();
 		}
-		return removedFlavor;
+		return {removedFlavor:removedFlavor, warnings:renderResult.warnings.filter(function (warning) {
+			return !originalFitWarnings.includes(warning);
+		})};
 	}
 
 	function facesForResult(result) {
@@ -2043,19 +2085,25 @@
 		return stages;
 	}
 
-	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize) {
+	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize, conformance) {
 		var lines = [
-			'CardConjurer CSV Batch Export Report',
+			conformance ? 'CardConjurer CSV Conformance Report' : 'CardConjurer CSV Batch Export Report',
 			'Generated: ' + new Date().toLocaleString(),
 			'',
 			'Summary',
 			'-------',
 			'CSV card images checked: ' + totalCards,
-			'Images exported: ' + exportedImages,
-			'Images skipped: ' + (totalCards - exportedImages),
+			(conformance ? 'Images passing checks: ' : 'Images exported: ') + exportedImages,
+			(conformance ? 'Images failing checks: ' : 'Images skipped: ') + (totalCards - exportedImages),
 			''
 		];
 
+		if (conformance) {
+			lines.push('No PNG images or ZIP files were generated.',
+				'Default font-size reduction limit: ' + DEFAULT_BATCH_REDUCTION + ' px',
+				'Font-size retry candidates: ' + conformance.count,
+				'Largest required retry reduction: ' + (conformance.count ? conformance.maximum + ' px' : 'None'), '');
+		}
 		if (stageSize) {
 			lines.push('Staged batch', '------------',
 				'Maximum card images per stage: ' + stageSize,
@@ -2071,7 +2119,7 @@
 		}
 
 		if (preflight.failures.length) {
-			lines.push('Text fit / production limit (image skipped)', '--------------------------------');
+			lines.push(conformance ? 'Text fit / production limit (would be skipped)' : 'Text fit / production limit (image skipped)', '--------------------------------');
 			preflight.failures.forEach(function (failure) {
 				var obstacle = textFailureReason(failure);
 				lines.push('- Row ' + failure.row + ' | Card: ' + failure.name +
@@ -2083,7 +2131,7 @@
 		}
 
 		if (preflight.validationFailures.length) {
-			lines.push('Preflight errors (image skipped)', '--------------------------------');
+			lines.push(conformance ? 'Preflight errors (would be skipped)' : 'Preflight errors (image skipped)', '--------------------------------');
 			preflight.validationFailures.forEach(function (failure) {
 				lines.push('- Row ' + failure.row + ' | Card: ' + failure.name +
 					' | Image: ' + failure.imageName +
@@ -2094,7 +2142,7 @@
 		}
 
 		if (failedCards.length) {
-			lines.push('Render errors (image skipped)', '-----------------------------');
+			lines.push(conformance ? 'Render errors (would be skipped)' : 'Render errors (image skipped)', '-----------------------------');
 			failedCards.forEach(function (failure) {
 				lines.push('- Row ' + failure.row + ' | Card: ' + failure.name +
 					' | Image: ' + failure.imageName +
@@ -2128,11 +2176,13 @@
 		await applyPreviewToCurrentCard(renderResultForFace(selectedResult, restoreFace));
 	}
 
-	async function exportBatch() {
+	async function exportBatch(conformanceOnly) {
+		conformanceOnly = conformanceOnly === true;
 		var status = document.querySelector('#csv-batch-status');
 		var progress = document.querySelector('#csv-batch-progress');
 		var button = document.querySelector('#csv-batch-export');
-		if (button.disabled) return;
+		var conformanceButton = document.querySelector('#csv-batch-conformance');
+		if (button.disabled || conformanceButton?.disabled) return;
 		var rowErrors = new Map();
 		var globalErrors = [];
 		CSVImporter.getValidationErrors().forEach(function (message) {
@@ -2146,14 +2196,19 @@
 		});
 		if (globalErrors.length) {
 			status.textContent = 'Resolve the CSV-wide validation issues before exporting: ' + globalErrors.join(' ');
+			if (conformanceOnly) {
+				var errorsReport = ['CardConjurer CSV Conformance Report', 'CSV-wide validation errors — no cards checked.', '', ...globalErrors].join('\r\n');
+				downloadBlob(new Blob([errorsReport], {type:'text/plain;charset=utf-8'}), 'CSV Conformance Report.txt');
+			}
 			return;
 		}
-		if (typeof JSZip === 'undefined') {
+		if (!conformanceOnly && typeof JSZip === 'undefined') {
 			status.textContent = 'The offline ZIP library did not load. Reload the page and try again.';
 			return;
 		}
 
 		var csvState = CSVImporter.getState();
+		var defaultSetSymbolCode = csvDefaultSetSymbolCode();
 		var entries = [];
 		var totalCards = 0;
 		var preflight = {failures:[], validationFailures:[]};
@@ -2166,7 +2221,7 @@
 			var chunkName = String(mapped.fields.chunk || '').trim() || 'Unassigned';
 			if (!usedNamesByChunk.has(chunkName)) usedNamesByChunk.set(chunkName, Object.create(null));
 			var usedCardNames = usedNamesByChunk.get(chunkName);
-			var job = {rowIndex:rowIndex, result:{fields:mapped.fields, transform:parseBoolean(mapped.fields.transform)}};
+			var job = {rowIndex:rowIndex, defaultSetSymbolCode:defaultSetSymbolCode, result:{fields:mapped.fields, transform:parseBoolean(mapped.fields.transform)}};
 			var buildError = rowErrors.has(rowIndex) ? new Error(rowErrors.get(rowIndex).join(' ')) : null;
 			if (!buildError) {
 				try {
@@ -2188,6 +2243,7 @@
 		}
 		if (!totalCards) {
 			status.textContent = 'No CSV rows are marked for inclusion.';
+			if (conformanceOnly) downloadBlob(new Blob(['CardConjurer CSV Conformance Report\r\nNo CSV rows are marked for inclusion.'], {type:'text/plain;charset=utf-8'}), 'CSV Conformance Report.txt');
 			return;
 		}
 
@@ -2196,8 +2252,9 @@
 		var selectedFaceElement = document.querySelector('#csv-card-preview-face');
 		var selectedFace = selectedFaceElement ? selectedFaceElement.value : 'front';
 		button.disabled = true;
+		if (conformanceButton) conformanceButton.disabled = true;
 		var directoryHandle = null;
-		var usesFolderPicker = typeof window.showDirectoryPicker === 'function';
+		var usesFolderPicker = !conformanceOnly && typeof window.showDirectoryPicker === 'function';
 		var usedZipNames = Object.create(null);
 		var exportedImages = 0;
 		var exportedZipCount = 0;
@@ -2225,36 +2282,45 @@
 				});
 				for (var chunkEntry of chunks) {
 					var rawChunkName = chunkEntry[0];
-					var zip = new JSZip();
+					var zip = conformanceOnly ? null : new JSZip();
 					var addedCards = 0;
 					for (var entry of chunkEntry[1]) {
 						var identity = entry.identity;
-						status.textContent = stageLabel + (isRetry ? 'Retrying ' : 'Rendering ') +
+						status.textContent = stageLabel + (conformanceOnly ? 'Checking ' : isRetry ? 'Retrying ' : 'Rendering ') +
 							(stageSize ? (stageCompleted + 1) + ' of ' + stage.total + ' (' + (completed + 1) + '/' + passTotal + ' overall)' : (completed + 1) + ' of ' + passTotal) +
 							': ' + identity.name + ' (' + identity.face + ')…';
 						try {
-							var removedFlavor = await prepareBatchCard(entry.job, entry.face);
+							var prepared = await prepareBatchCard(entry.job, entry.face);
 							var failures = currentMinimumTextFailures(identity, limit);
 							if (failures.length) {
 								preflight.failures.push.apply(preflight.failures, failures);
 								if (isRetryableTextFailure(failures)) {
 									retryEntries.push(Object.assign({}, entry, {failures:failures}));
 								}
-							} else {
-								var pngBlob = await canvasToBlob(cardImageExportCanvas());
-								var warnings = (window.CardTextCollisionWarnings || []).filter(function (warning) {
+							}
+							var warnings = prepared.warnings.slice();
+							if (!failures.length) {
+								warnings.push(...(window.CardTextCollisionWarnings || []).filter(function (warning) {
 									return !/CSV production limit is −27 px\.$/.test(warning);
-								});
-								removedFlavor.forEach(function (removal) {
+								}));
+							}
+							prepared.removedFlavor.forEach(function (removal) {
 									var fitted = (window.CardTextFitResults || []).find(function (fit) { return fit.key === removal.key; });
 									warnings.push(removal.field + ': flavor text removed automatically (original reduction −' +
 										removal.reduction + ' px exceeded −' + FLAVOR_REMOVAL_REDUCTION + ' px' +
 										(fitted ? '; new reduction −' + fitted.reduction + ' px' : '') + ').');
 								});
-								if (warnings.length) {
-									warningCards.push(Object.assign({}, identity, {message:warnings.join(' ')}));
+							if (warnings.length) {
+								warningCards.push(Object.assign({}, identity, {message:[...new Set(warnings)].join(' ')}));
+							}
+							if (!failures.length) {
+								if (conformanceOnly) {
+									// Test for a tainted canvas without encoding or saving any PNG.
+									cardCanvas.getContext('2d').getImageData(0, 0, 1, 1);
+								} else {
+									var pngBlob = await canvasToBlob(cardImageExportCanvas());
+									zip.file(identity.imageName, pngBlob);
 								}
-								zip.file(identity.imageName, pngBlob);
 								addedCards++;
 							}
 						} catch (error) {
@@ -2265,7 +2331,9 @@
 						stageCompleted++;
 						progress.value = completed;
 					}
-					if (addedCards) {
+					if (conformanceOnly) {
+						exportedImages += addedCards;
+					} else if (addedCards) {
 						var safeChunkName = sanitizeBaseName(rawChunkName, 'Unassigned') + (isRetry ? ' - Retry' : '') + stageSuffix;
 						var zipName = uniqueFileName(safeChunkName, '.zip', usedZipNames);
 						status.textContent = stageLabel + 'Packaging ' + zipName + '…';
@@ -2285,13 +2353,15 @@
 		}
 
 		try {
-			status.textContent = 'Configure the batch export.';
-			var setup = await askBatchSetup(totalCards);
-			if (!setup) {
-				status.textContent = 'Batch export canceled.';
-				return;
+			if (!conformanceOnly) {
+				status.textContent = 'Configure the batch export.';
+				var setup = await askBatchSetup(totalCards);
+				if (!setup) {
+					status.textContent = 'Batch export canceled.';
+					return;
+				}
+				stageSize = setup.stageSize;
 			}
-			stageSize = setup.stageSize;
 			if (usesFolderPicker) {
 				try {
 					status.textContent = 'Choose the folder where the chunk ZIP files should be saved.';
@@ -2306,6 +2376,15 @@
 				}
 			}
 			var retryEntries = await runPass(entries, DEFAULT_BATCH_REDUCTION, false);
+			if (conformanceOnly) {
+				var conformance = {count:retryEntries.length, maximum:retryEntries.reduce(function (max, entry) {
+					return entry.failures.reduce(function (value, failure) {return Math.max(value, failure.reduction);}, max);
+				}, 0)};
+				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, null, null, conformance);
+				downloadBlob(new Blob([reportText], {type:'text/plain;charset=utf-8'}), 'CSV Conformance Report.txt');
+				status.textContent = 'Conformance complete: ' + exportedImages + ' passed, ' + (totalCards - exportedImages) + ' failed. See CSV Conformance Report.txt. No images exported.';
+				return;
+			}
 			if (retryEntries.length) {
 				var maximum = Math.max.apply(null, retryEntries.map(function (entry) {
 					return Math.max.apply(null, entry.failures.map(function (failure) { return failure.reduction; }));
@@ -2320,6 +2399,9 @@
 					}));
 					preflight.failures = preflight.failures.filter(function (failure) {
 						return !retryIdentities.has(failure.rowIndex + ':' + failure.faceKey);
+					});
+					warningCards = warningCards.filter(function (warning) {
+						return !retryIdentities.has(warning.rowIndex + ':' + warning.faceKey);
 					});
 					var exportedBeforeRetry = exportedImages;
 					await runPass(retryEntries, limit, true);
@@ -2354,6 +2436,7 @@
 			try { await restoreSelectedCSVCard(selectedRowIndex, selectedFace); }
 			catch (error) { console.warn('Could not restore selected CSV preview:', error); }
 			button.disabled = false;
+			if (conformanceButton) conformanceButton.disabled = false;
 		}
 	}
 
@@ -2362,6 +2445,8 @@
 	}
 
 	function csvChanged() {
+		var symbolInput = document.querySelector('#csv-set-symbol-code');
+		if (symbolInput && !symbolInput.value.trim()) symbolInput.value = initialCSVSetSymbolCode();
 		var csvState = CSVImporter.getState();
 		var selector = document.querySelector('#csv-card-preview-row');
 		if (!selector) {
