@@ -125,11 +125,11 @@
 		var before=snapshot();entry.offset=offsetBounds(bounds,layout.bounds);active.elements.push(entry);refreshElements();commit(before,'Attach module element');
 	}
 	function detachSelectedElement(){var module=selectedModule(),index=Number(document.querySelector('#rules-range-attached-list')?.value);if(!module||!Number.isInteger(index)||index<0||index>=module.elements.length)return;var before=snapshot(),entry=module.elements.splice(index,1)[0];if(entry.kind==='text'&&!allAttachments().some(function(other){return other.kind==='text'&&other.key===entry.key;})){var field=elementTarget(entry);if(field){field.rangeFontReduction=0;field.rangeUniformTextSize=false;}}refreshElements();commit(before,'Detach module element');}
-	function syncElements(){
+	function syncElements(options){
 		var changedText=false,changedFrames=false;
 		ranges().forEach(function(range){var uniformLanes=new Map(),lanes=[];moduleLayouts(range).forEach(function(layout){layout.module.elements.forEach(function(entry){var bounds=elementBounds(entry);if(!bounds)return;if(entry.offset){applyOffset(bounds,layout.bounds,entry.offset,entry.anchor);if(Number.isFinite(entry.fitHeight))bounds.height=Math.max(1,layout.bounds.height*card.height-entry.offset.y-entry.fitHeight)/card.height;}else if(entry.relative)applyRelative(bounds,layout.bounds,entry.relative);else return;if(entry.kind==='text')changedText=true;else changedFrames=true;});var groups=new Map();layout.module.elements.forEach(function(entry){if(entry.kind!=='text'||!entry.collisionGroup)return;if(!groups.has(entry.collisionGroup))groups.set(entry.collisionGroup,[]);groups.get(entry.collisionGroup).push(entry);});groups.forEach(function(entries){var cost=entries.find(function(item){return item.collisionRole==='cost';}),name=entries.find(function(item){return item.collisionRole==='name';});if(cost&&name)lanes.push({cost:cost,name:name});});});lanes.forEach(function(lane){var left=elementTarget(lane.cost),right=elementTarget(lane.name);if(!left||!right)return;var base=Math.min(left.x,right.x),end=Math.max(left.x+left.width,right.x+right.width),total=(end-base)*card.width,gap=Math.max(5,card.width*.004),desired=measureSingleLine(left,Number(left.rangeFontReduction)||0)+gap,share=Math.min(total*.65,Math.max(gap+1,desired));var leftEnd=Math.min(left.x+left.width,base+(share-gap)/card.width),rightStart=Math.max(right.x,base+share/card.width);left.rangeClip={x:left.x,y:left.y,width:Math.max(1,(leftEnd-left.x)*card.width)/card.width,height:left.height};right.rangeClip={x:rightStart,y:right.y,width:Math.max(1,(Math.min(right.x+right.width,end)-rightStart)*card.width)/card.width,height:right.height};[[left,left.rangeClip.width*card.width,'cost'],[right,right.rangeClip.width*card.width,'name']].forEach(function(part){var field=part[0],available=part[1],reduction=Number(field.rangeFontReduction)||0;field.clipToBounds=true;while(reduction<Math.ceil((Number(field.size)||.038)*card.height+(parseInt(field.fontSize||'0',10)||0))-1&&measureSingleLine(field,reduction)>available)reduction++;field.rangeFontReduction=reduction;if(range.uniformTextSize)uniformLanes.set(part[2],Math.max(uniformLanes.get(part[2])||0,reduction));});});if(range.uniformTextSize)lanes.forEach(function(lane){[['cost',lane.cost],['name',lane.name]].forEach(function(pair){var field=elementTarget(pair[1]);if(field)field.rangeFontReduction=uniformLanes.get(pair[0])||0;});});});
-		if(changedFrames&&typeof drawFrames==='function')drawFrames();
-		if(changedText&&typeof drawTextBuffer==='function')drawTextBuffer();
+		if(options?.redraw!==false&&changedFrames&&typeof drawFrames==='function')drawFrames();
+		if(options?.schedule!==false&&changedText&&typeof drawTextBuffer==='function')drawTextBuffer();
 	}
 	function reflowForText(key){if(ranges().some(function(range){return range.autoSizeModules&&range.modules.some(function(module){return module.elements.some(function(entry){return entry.kind==='text'&&entry.key===key;});});}))syncElements();}
 	function updateElementRelative(kind,key,options){var range=ranges().find(function(item){return item.modules.some(function(module){return module.elements.some(function(entry){return entry.kind===kind&&entry.key===key;});});});if(!range)return;var layout=moduleLayouts(range).find(function(item){return item.module.elements.some(function(entry){return entry.kind===kind&&entry.key===key;});}),entry=layout.module.elements.find(function(item){return item.kind===kind&&item.key===key;}),bounds=elementBounds(entry);if(bounds&&layout.bounds.width&&layout.bounds.height){entry.offset=offsetBounds(bounds,layout.bounds,entry.anchor);if(options?.resizeVertical)delete entry.fitHeight;delete entry.relative;}}
@@ -178,12 +178,161 @@
 		});
 		return minimum;
 	}
+	// Keep the measured plan outside saved projects. Geometry changes and text
+	// edits invalidate it; subsequent guideline/layout queries reuse it.
+	var renderedModulePlans=new WeakMap();
+	function renderedPlanSignature(range){
+		return JSON.stringify({width:card.width,height:card.height,version:card.version,title:card.text?.title?.text,
+			bounds:range.bounds,direction:range.direction,auto:range.autoSizeModules,uniform:range.uniformTextSize,limit:range.maxFontReduction,
+			modules:range.modules.map(module=>({size:module.size,sizing:module.sizing,min:module.minSize,max:module.maxSize,elements:module.elements.map(entry=>{
+				var field=elementTarget(entry);
+				return {entry:entry,field:entry.kind==='text'&&field?Object.fromEntries(Object.entries(field).filter(([key])=>!['x','y','width','height','rangeFontReduction','rangeUniformTextSize','rangeClip','clipToBounds'].includes(key))):null};
+			})}))});
+	}
+	function uniformModuleAdjustments(range){
+		var adjustments=new Map(),smallest=new Map();
+		if(!range.uniformTextSize)return adjustments;
+		for(var module of range.modules)for(var entry of module.elements){
+			if(entry.kind!=='text')continue;var field=elementTarget(entry);if(!field)continue;
+			var style=(Number(field.size)||.038)+':'+(field.font||'mplantin'),modifier=parseInt(field.fontSize||'0',10)||0;
+			smallest.set(style,Math.min(smallest.has(style)?smallest.get(style):modifier,modifier));
+		}
+		for(var module of range.modules)for(var entry of module.elements){
+			if(entry.kind!=='text')continue;var field=elementTarget(entry);if(!field)continue;
+			var style=(Number(field.size)||.038)+':'+(field.font||'mplantin');
+			adjustments.set(field,(parseInt(field.fontSize||'0',10)||0)-smallest.get(style));
+		}
+		return adjustments;
+	}
+	function solveRenderedPlan(range,measure){
+		var total=Math.max(1,Math.round(range.bounds.height*card.height)),adjustments=uniformModuleAdjustments(range);
+		var maxReduction=Number.isFinite(range.maxFontReduction)?Math.max(0,Math.floor(range.maxFontReduction)):Infinity;
+		var moduleCaps=range.modules.map(module=>{
+			var cap=maxReduction,hasFont=false;
+			for(var entry of module.elements){
+				var field=elementTarget(entry);
+				if(entry.kind!=='text'||!field||field.hidden||!String(field.text||'').trim())continue;
+				hasFont=true;
+				var base=Math.round((Number(field.size)||.038)*card.height)+(parseInt(field.fontSize||'0',10)||0)-(adjustments.get(field)||0);
+				cap=Math.min(cap,Math.max(0,base-1));
+			}
+			return hasFont?Math.max(0,cap):Infinity;
+		});
+		var measurements=range.modules.map(()=>new Map());
+		function need(index,reduction){
+			var cached=measurements[index];if(cached.has(reduction))return cached.get(reduction);
+			var module=range.modules[index],minimum=Math.max(10,module.minSize||0,module.sizing==='fixed'?module.size:0),blocked=false;
+			for(var entry of module.elements){
+				var field=elementTarget(entry);if(!field||field.hidden)continue;
+				var offset=entry.offset,relative=entry.relative;
+				if(!offset&&!relative)continue;
+				var isText=entry.kind==='text',hasText=isText&&String(field.text||'').trim(),required=0;
+				if(hasText&&!field.oneLine&&!entry.collisionGroup){
+					var width=offset?offset.width:relative.width*range.bounds.width*card.width;
+					required=measure(field,Math.max(1,width),reduction+(adjustments.get(field)||0),total);
+					if(!Number.isFinite(required))required=measureModuleText(field,width,reduction+(adjustments.get(field)||0));
+				}
+				if(offset){
+					var y=Number(offset.y)||0,h=Number(offset.height)||0;
+					if(isText&&Number.isFinite(entry.fitHeight)&&entry.anchor?.y!=='bottom'){
+						// The real textbox is module height minus its top and bottom
+						// padding. Reserve a rounding pixel so final render agrees.
+						minimum=Math.max(minimum,y+Math.max(1,field.oneLine?h:required)+(Number(entry.fitHeight)||0)+1);
+					}else{
+						if(hasText&&required>h+.01)blocked=true;
+						if(entry.anchor?.y==='bottom')minimum=Math.max(minimum,-y);
+						else minimum=Math.max(minimum,y+h);
+					}
+				}else if(relative){
+					var fraction=Number(relative.height)||0;
+					if(hasText&&required>0&&fraction>0)minimum=Math.max(minimum,(required+1)/fraction);
+					else if(hasText&&required>0)blocked=true;
+				}
+			}
+			var max=Number.isFinite(module.maxSize)?module.maxSize:Infinity;
+			var result={height:Math.ceil(minimum),blocked:blocked||minimum>max+.01};cached.set(reduction,result);return result;
+		}
+		function evaluate(reductions){
+			var needs=reductions.map((reduction,index)=>need(index,reduction));
+			return {minimums:needs.map(item=>item.height),fits:!needs.some(item=>item.blocked)&&needs.reduce((sum,item)=>sum+item.height,0)<=total};
+		}
+		var finiteCaps=moduleCaps.filter(Number.isFinite);
+		var commonCap=finiteCaps.length?(range.uniformTextSize?Math.min(...finiteCaps):Math.max(...finiteCaps)):0;
+		if(!Number.isFinite(commonCap))commonCap=0;
+		var reductionsFor=value=>moduleCaps.map(cap=>Math.min(cap,value));
+		var low=1,high=commonCap,best=commonCap,found=false;
+		if(evaluate(reductionsFor(0)).fits)return {reductions:reductionsFor(0),minimums:evaluate(reductionsFor(0)).minimums,fits:true};
+		while(low<=high){
+			var candidate=Math.floor((low+high)/2);
+			if(evaluate(reductionsFor(candidate)).fits){found=true;best=candidate;high=candidate-1;}else low=candidate+1;
+		}
+		var reductions=reductionsFor(best);
+		// Independent text sizes can reclaim extra font size one module at a
+		// time while maintaining the full range height budget.
+		if(found&&!range.uniformTextSize){
+			for(var index=0;index<reductions.length;index++){
+				var low=0,high=reductions[index],best=high;
+				while(low<=high){
+					var candidate=Math.floor((low+high)/2),trial=reductions.slice();trial[index]=candidate;
+					if(evaluate(trial).fits){best=candidate;high=candidate-1;}else low=candidate+1;
+				}
+				reductions[index]=best;
+			}
+		}
+		var result=evaluate(reductions);
+		return {reductions:reductions,minimums:result.minimums,fits:result.fits};
+	}
+	function fitRenderedModules(measure){
+		var changed=false;
+		for(var range of ranges()){
+			if(!range.autoSizeModules||range.direction==='horizontal'||range.kind==='rules-section'||!range.modules.length)continue;
+			if(!range.modules.some(module=>module.elements.some(entry=>entry.kind==='text'&&elementTarget(entry))))continue;
+			var signature=renderedPlanSignature(range),cached=renderedModulePlans.get(range);
+			if(cached?.signature===signature)continue;
+			var plan=solveRenderedPlan(range,measure);
+			renderedModulePlans.set(range,{signature:signature,plan:plan});changed=true;
+		}
+		if(changed)syncElements({redraw:false,schedule:false});
+		return changed;
+	}
+
+	// Reserve the measured height in every module first. Distribute only
+	// genuine surplus to flexible modules, respecting their caps.
+	function allocateRenderedHeights(modules,minimums,total){
+		var ceil=modules.map(module=>Number.isFinite(module.maxSize)?module.maxSize:Infinity),floor=modules.map((module,i)=>Math.min(ceil[i],Math.max(0,module.minSize||0,module.sizing==='fixed'?module.size:0)));
+		var sizes=minimums.map((needed,i)=>Math.max(floor[i],Math.min(ceil[i],needed)));
+		var delta=total-sizes.reduce((sum,height)=>sum+height,0);
+		if(delta<-.01){
+			// A truly impossible layout must not silently extend beyond the range.
+			// Reclaim space above the declared minimums proportionally.
+			var capacity=sizes.reduce((sum,height,i)=>sum+Math.max(0,height-floor[i]),0);
+			if(capacity>0){
+				var shrink=Math.min(-delta,capacity);
+				sizes=sizes.map((height,i)=>height-shrink*Math.max(0,height-floor[i])/capacity);
+			}
+		}else if(delta>.01){
+			var available=modules.map((module,i)=>i).filter(i=>modules[i].sizing==='flex'&&sizes[i]<ceil[i]);
+			while(delta>.01&&available.length){
+				var weight=available.reduce((sum,i)=>sum+modules[i].size,0),allocated=0;
+				for(var i of available){
+					var share=Math.min(ceil[i]-sizes[i],delta*modules[i].size/weight);
+					sizes[i]+=share;allocated+=share;
+				}
+				if(allocated<.01)break;
+				delta-=allocated;available=available.filter(i=>sizes[i]<ceil[i]-.01);
+			}
+		}
+		return sizes;
+	}
 	function moduleLayouts(range){
 		range=normalizeRange(range||{},0);
 		if(range.kind==='rules-section'){var attached=window.FrameSectionTools?.sectionLayouts(range);if(attached)return attached;}
 		var vertical=range.direction!=='horizontal',axis=vertical?'y':'x',axisPixels=(vertical?range.bounds.height*card.height:range.bounds.width*card.width),fixed=range.modules.reduce(function(sum,module){return sum+(module.sizing==='fixed'?module.size:0);},0),flexWeight=range.modules.reduce(function(sum,module){return sum+(module.sizing==='flex'?module.size:0);},0),overflow=fixed>axisPixels,fixedScale=overflow&&fixed?axisPixels/fixed:1,remaining=Math.max(0,axisPixels-fixed),cursor=0,reductions=range.modules.map(function(){return 0;}),minimums=[],uniformAdjustments=new Map(),smallestByStyle=new Map();
 		if(range.uniformTextSize){range.modules.forEach(function(module){module.elements.forEach(function(entry){if(entry.kind!=='text')return;var field=elementTarget(entry);if(!field)return;var style=(Number(field.size)||.038)+':'+(field.font||'mplantin'),modifier=parseInt(field.fontSize||'0',10)||0;smallestByStyle.set(style,Math.min(smallestByStyle.has(style)?smallestByStyle.get(style):modifier,modifier));});});range.modules.forEach(function(module){module.elements.forEach(function(entry){if(entry.kind!=='text')return;var field=elementTarget(entry);if(!field)return;var style=(Number(field.size)||.038)+':'+(field.font||'mplantin');uniformAdjustments.set(field,(parseInt(field.fontSize||'0',10)||0)-smallestByStyle.get(style));});});}
-		if(range.autoSizeModules&&vertical){
+		var measured=range.autoSizeModules&&vertical?renderedModulePlans.get(range):null;
+		var exactPlan=measured&&measured.signature===renderedPlanSignature(range)?measured.plan:null;
+		if(exactPlan){reductions=exactPlan.reductions.slice();minimums=exactPlan.minimums.slice();}
+		else if(range.autoSizeModules&&vertical){
 			var maxReduction=Number.isFinite(range.maxFontReduction)?range.maxFontReduction:Math.max(1,...range.modules.flatMap(function(module){return module.elements.filter(function(entry){return entry.kind==='text';}).map(function(entry){var field=elementTarget(entry)||{};return Math.ceil((Number(field.size)||.038)*card.height+(parseInt(field.fontSize||0,10)||0));});}));
 			function needs(){return range.modules.map(function(module,i){return Math.max(module.sizing==='fixed'?module.size:0,moduleMinimum(module,axis,reductions[i],uniformAdjustments));});}
 			minimums=needs();
@@ -197,10 +346,11 @@
 			if(range.autoSizeModules&&vertical){pixels=minimums[i]||10;if(i===lastFlex||lastFlex===undefined&&i===range.modules.length-1)pixels+=surplus;}
 			else pixels=module.sizing==='fixed'?module.size*fixedScale:(flexWeight?remaining*module.size/flexWeight:0);
 			return Math.max(module.minSize||0,Math.min(Number.isFinite(module.maxSize)?module.maxSize:Infinity,pixels));});
-		if(range.modules.some(function(module){return module.minSize>0||Number.isFinite(module.maxSize);})){var delta=axisPixels-allocations.reduce(function(a,b){return a+b;},0);var eligible=range.modules.map(function(module,i){return i;}).sort(function(a,b){return (range.modules[b].sizing==='flex')-(range.modules[a].sizing==='flex');});eligible.forEach(function(i){var module=range.modules[i],change=delta>0?Math.min(delta,(Number.isFinite(module.maxSize)?module.maxSize:Infinity)-allocations[i]):Math.max(delta,(module.minSize||0)-allocations[i]);allocations[i]+=change;delta-=change;});}
-		var tooSmall=minimums.some(function(value,i){return value>allocations[i]+.01;});range.fitOverflow=tooSmall||allocations.reduce(function(a,b){return a+b;},0)>axisPixels+.01;
+		if(exactPlan)allocations=allocateRenderedHeights(range.modules,minimums,axisPixels);
+		else if(range.modules.some(function(module){return module.minSize>0||Number.isFinite(module.maxSize);})){var delta=axisPixels-allocations.reduce(function(a,b){return a+b;},0);var eligible=range.modules.map(function(module,i){return i;}).sort(function(a,b){return (range.modules[b].sizing==='flex')-(range.modules[a].sizing==='flex');});eligible.forEach(function(i){var module=range.modules[i],change=delta>0?Math.min(delta,(Number.isFinite(module.maxSize)?module.maxSize:Infinity)-allocations[i]):Math.max(delta,(module.minSize||0)-allocations[i]);allocations[i]+=change;delta-=change;});}
+		var tooSmall=minimums.some(function(value,i){return value>allocations[i]+.01;});range.fitOverflow=!!(exactPlan&&!exactPlan.fits)||tooSmall||allocations.reduce(function(a,b){return a+b;},0)>axisPixels+.01;
 		return range.modules.map(function(module,i){var pixels=allocations[i],fraction=axisPixels>0?pixels/axisPixels:0,bounds={x:range.bounds.x,y:range.bounds.y,width:range.bounds.width,height:range.bounds.height};if(vertical){bounds.y+=range.bounds.height*cursor;bounds.height=range.bounds.height*fraction;}else{bounds.x+=range.bounds.width*cursor;bounds.width=range.bounds.width*fraction;}cursor+=fraction;return{module:module,bounds:bounds,pixels:pixels,overflow:overflow||range.fitOverflow};});
 	}
-	window.RulesRange={attachedBounds:attachedBounds,measureModuleText:measureModuleText,add:add,remove:remove,removeSelected:removeSelected,select:select,renameSelected:renameSelected,updateOptions:updateOptions,updateBounds:updateBounds,refresh:refresh,refreshInputs:refreshInputs,refreshElements:refreshElements,refreshAttachedInputs:refreshAttachedInputs,updateAttachedOffsets:updateAttachedOffsets,snapBounds:snapBounds,getSelected:selected,getSelectedModule:selectedModule,getAll:ranges,getModuleLayouts:moduleLayouts,addModule:addModule,duplicateSelectedModule:duplicateSelectedModule,removeSelectedModule:removeSelectedModule,removeModuleElement:removeModuleElement,selectModule:selectModule,updateModule:updateModule,capModuleAtCurrentSize:capModuleAtCurrentSize,moveSelectedModule:moveSelectedModule,attachSelectedElement:attachSelectedElement,detachSelectedElement:detachSelectedElement,syncElements:syncElements,reflowForText:reflowForText,updateElementRelative:updateElementRelative,updateAllRelative:updateAllRelative,removeElementReferences:removeElementReferences,clone:clone,removeOwnedElements:removeOwnedElements};
+	window.RulesRange={fitRenderedModules:fitRenderedModules,attachedBounds:attachedBounds,measureModuleText:measureModuleText,add:add,remove:remove,removeSelected:removeSelected,select:select,renameSelected:renameSelected,updateOptions:updateOptions,updateBounds:updateBounds,refresh:refresh,refreshInputs:refreshInputs,refreshElements:refreshElements,refreshAttachedInputs:refreshAttachedInputs,updateAttachedOffsets:updateAttachedOffsets,snapBounds:snapBounds,getSelected:selected,getSelectedModule:selectedModule,getAll:ranges,getModuleLayouts:moduleLayouts,addModule:addModule,duplicateSelectedModule:duplicateSelectedModule,removeSelectedModule:removeSelectedModule,removeModuleElement:removeModuleElement,selectModule:selectModule,updateModule:updateModule,capModuleAtCurrentSize:capModuleAtCurrentSize,moveSelectedModule:moveSelectedModule,attachSelectedElement:attachSelectedElement,detachSelectedElement:detachSelectedElement,syncElements:syncElements,reflowForText:reflowForText,updateElementRelative:updateElementRelative,updateAllRelative:updateAllRelative,removeElementReferences:removeElementReferences,clone:clone,removeOwnedElements:removeOwnedElements};
 	window.addEventListener('frameworkspacechanged',refresh);if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',refresh);else refresh();
 })();

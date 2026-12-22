@@ -3153,6 +3153,19 @@ async function drawTextOnce() {
 		if (typeof dungeonEdited==='function') dungeonEdited(true);
 		DungeonModules.refresh();
 	}
+	// Resolve flexible module heights with the real renderer after fonts load.
+	if (window.RulesRange?.fitRenderedModules(function (field, width, reduction, height) {
+		var previousFont = savedFont, previousRoll = savedRollYPosition, previousBetween = drawTextBetweenFrames;
+		savedFont = null;
+		try {
+			return writeText(field, textContext, {width:width,reduction:reduction,height:height});
+		} finally {
+			savedFont = previousFont; savedRollYPosition = previousRoll; drawTextBetweenFrames = previousBetween;
+		}
+	})) {
+		redrawFrames = true;
+		drawFrames();
+	}
 	// Sample the current composited art/frame, never yesterday's text pixels.
 	drawCard(true);
 	await window.FrameSectionTools?.fitUniformText(async function (field, key) {
@@ -3341,7 +3354,7 @@ function cardTextFontOverrideSize(code, defaultSize) {
 	const match=/^fontoverride([+-]?\d+)?$/.exec(code);
 	return match ? Math.max(1,defaultSize+(Number(match[1])||0)) : null;
 }
-function writeText(textObject, targetContext) {
+function writeText(textObject, targetContext, measurement) {
 	manaSymbolsToRender = [];
 	//Most bits of info about text loaded, with defaults when needed
 	// Range lanes are layout areas as well as safety clips. Fit and align
@@ -3351,13 +3364,18 @@ function writeText(textObject, targetContext) {
 	var textY = scaleY(textLayoutBounds.y) || scaleY(0);
 	var textWidth = scaleWidth(textLayoutBounds.width) || scaleWidth(1);
 	var textHeight = scaleHeight(textLayoutBounds.height) || scaleHeight(1);
+	if (measurement) {
+		textWidth = Math.max(1, Math.floor(measurement.width));
+		textHeight = Math.max(1, Math.ceil(measurement.height));
+	}
 	var startingTextSize = scaleHeight(textObject.size) || scaleHeight(0.038);
 	var originalStartingTextSize = startingTextSize;
-	var fontSizeModifier = (parseInt(textObject.fontSize || '0') || 0) - (Number(textObject.rangeFontReduction)||0);
+	var fontSizeModifier = (parseInt(textObject.fontSize || '0') || 0) - (measurement ? measurement.reduction : (Number(textObject.rangeFontReduction)||0));
+	if (measurement) fontSizeModifier = Math.max(1 - startingTextSize, fontSizeModifier);
 	// Measure the size actually needed. CSV export enforces its separate production limit.
 	var collisionMinimumTextSize = Math.min(startingTextSize, Math.max(1, 1 - fontSizeModifier));
-	if (textObject.rangeUniformTextSize && !textObject.rangeClip) collisionMinimumTextSize = startingTextSize;
-	var collisionFit = getCardTextCollisionFit(textObject, textWidth, textHeight);
+	if (measurement || (textObject.rangeUniformTextSize && !textObject.rangeClip)) collisionMinimumTextSize = startingTextSize;
+	var collisionFit = measurement ? {key:cardTextObjectKey(textObject),role:cardTextSemanticRole(textObject),width:textWidth,height:textHeight,regions:[],obstacles:[],restricted:false} : getCardTextCollisionFit(textObject, textWidth, textHeight);
 	var dungeonVerticalArea=card.version==='dungeonModules'&&window.DungeonModules?.textVerticalArea(textObject);
 	// Ordinary horizontal rules use visible ink, not the final empty line advance.
 	// Leave special/rotated/explicitly shifted layouts on their existing path.
@@ -3367,6 +3385,7 @@ function writeText(textObject, targetContext) {
 	var collisionFitFailed = false;
 	// Empty fields need no line height and must not constrain shared font fitting.
 	if (!String(textObject.text || '').trim()) {
+		if (measurement) return 0;
 		recordCardTextFit(textObject, collisionFit, originalStartingTextSize, startingTextSize, false);
 		return;
 	}
@@ -4297,6 +4316,17 @@ function writeText(textObject, targetContext) {
 				collisionFitFailed = true;
 			}
 			if (tokenIndex == splitText.length - 1) {
+				// A measurement pass uses exactly the normal tokenizer, symbol widths,
+				// formatting, and line wrapping, but does not paint the card or
+				// publish a production-fit result. Use the same height criterion
+				// that the final renderer applies.
+				if (measurement) {
+					var measuredHeight = currentY;
+					if (rulesInkFit && renderedLines.length) {
+						measuredHeight = Math.max(...renderedLines.map(line => line.bottom)) - Math.min(...renderedLines.map(line => line.top));
+					}
+					return Math.max(1, Math.ceil(measuredHeight));
+				}
 				//should manage vertical centering here
 				var verticalAdjust = 0;
 				if (!textObject.noVerticalCenter) {
