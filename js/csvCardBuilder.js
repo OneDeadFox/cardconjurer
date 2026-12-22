@@ -1581,7 +1581,14 @@
 		var codeInput = document.querySelector('#set-symbol-code');
 		var rarityInput = document.querySelector('#set-symbol-rarity');
 		var mappedCode = String(result.fields.setCode || '').trim();
-		var setCode = mappedCode || String(result.defaultSetSymbolCode || card.setSymbolFamily || '').trim();
+		var setCode = mappedCode || String(result.defaultSetSymbolCode || '').trim() || String(card.setSymbolFamily || '').trim();
+		// Use the same effective code for the collector line and the rarity symbol.
+		// Resolve this before checking hidden symbol bounds so alternate faces still get their set code.
+		if (setCode) {
+			card.infoSet = setCode.toUpperCase();
+			result.card.infoSet = card.infoSet;
+			setInputValue('#info-set', card.infoSet);
+		}
 		var rarity = normalizeCSVSetSymbolRarity(result.fields.rarity || card.infoRarity || (rarityInput && rarityInput.value));
 		if (card.setSymbolBounds?.hidden) {
 			result.appliedSetSymbol = 'Removed in template';
