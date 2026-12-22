@@ -612,16 +612,42 @@
 		fx.globalCompositeOperation='destination-out';fx.strokeStyle='#fff';fx.lineWidth=Math.max(1,thickness-2);fx.stroke();
 		fx.globalCompositeOperation='source-over';
 		fx.restore();}
-		// Door markers stay white above the wall texture and point down on either wall axis.
+		fx.restore();mask.restore();
+		return {pipelineWalls:!!material,thickness:thickness};
+	}
+	// Sample the finished textured wall on each side of the opening, beyond its dark cut cap.
+	function doorwayWallColor(context,x,y,radius){
+		var w=context.canvas.width,h=context.canvas.height;
+		var left=Math.max(0,Math.floor(x-radius)),top=Math.max(0,Math.floor(y-radius));
+		var right=Math.min(w,Math.ceil(x+radius+1)),bottom=Math.min(h,Math.ceil(y+radius+1));
+		if(right<=left||bottom<=top)return null;
+		try{
+			var pixels=context.getImageData(left,top,right-left,bottom-top).data,sum=[0,0,0],weight=0;
+			for(var i=0;i<pixels.length;i+=4){var alpha=pixels[i+3]/255;if(alpha<.5)continue;
+				// Heavily favor the colored core over black outline/edge pixels.
+				var strength=alpha*(.15+Math.max(pixels[i],pixels[i+1],pixels[i+2])/255);
+				for(var ch=0;ch<3;ch++)sum[ch]+=pixels[i+ch]*strength;weight+=strength;
+			}
+			return weight?'rgb('+sum.map(function(value){return Math.round(value/weight);}).join(',')+')':null;
+		}catch(error){return null;}
+	}
+	function drawDoorMarkers(wall,fx,thickness){
+		var marginX=scaleX(0),marginY=scaleY(0);
+		fx.save();fx.translate(marginX,marginY);
 		doorways(modules()).forEach(function(door){
 			var x=door.x*card.width,y=door.y*card.height;
 			var opening=Math.min(card.height*.0381,door.span*(door.axis==='horizontal'?card.width:card.height)*.5);
 			var width=Math.min(thickness*1.5,opening*.65),height=width*.8;
+			var radius=Math.max(1,Math.min(3,thickness*.12)),distance=opening/2+Math.max(2,card.height*.001)+radius+1;
+			var left=doorwayWallColor(wall,x+marginX-distance,y+marginY,radius);
+			var right=doorwayWallColor(wall,x+marginX+distance,y+marginY,radius);
+			left=left||right||'#fff';right=right||left;
+			var fill=fx.createLinearGradient(x-width/2,y,x+width/2,y);
+			fill.addColorStop(0,left);fill.addColorStop(1,right);
 			fx.beginPath();fx.moveTo(x-width/2,y-height/2);fx.lineTo(x+width/2,y-height/2);fx.lineTo(x,y+height/2);fx.closePath();
-			fx.fillStyle='#fff';fx.fill();fx.strokeStyle='rgba(0,0,0,.65)';fx.lineWidth=Math.min(1.5,width*.08);fx.stroke();
+			fx.fillStyle=fill;fx.fill();fx.strokeStyle='rgba(0,0,0,.65)';fx.lineWidth=Math.min(1.5,width*.08);fx.stroke();
 		});
-		fx.restore();mask.restore();
-		return !!material;
+		fx.restore();
 	}
 	function render() { if(card.version!=='dungeonModules')return;reflow();syncAll();if(typeof dungeonEdited==='function')dungeonEdited(); refresh(); }
 	function refresh() {
@@ -685,5 +711,5 @@
 		refresh();
 	}
 	function remove(roomId) { var before=snapshot(),index=modules().findIndex(function(room){return room.id===roomId;});if(index<0)return;var room=modules().splice(index,1)[0];delete card.text[room.textKey];selectedId=modules()[Math.min(index,modules().length-1)]?.id||'';loadTextOptions(card.text,true);render();commit(before,'Delete dungeon room'); }
-	window.DungeonModules={capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setAlignment:setAlignment,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,toGrid:toGrid,grid:grid};
+	window.DungeonModules={capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setAlignment:setAlignment,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,drawDoorMarkers:drawDoorMarkers,toGrid:toGrid,grid:grid};
 })();

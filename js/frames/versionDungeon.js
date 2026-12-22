@@ -108,7 +108,8 @@ function dungeonEdited(skipTextRedraw) {
 	// walls
 	dungeonContext.clearRect(0, 0, dungeonCanvas.width, dungeonCanvas.height);
 	dungeonFXContext.clearRect(0, 0, dungeonFXCanvas.width, dungeonFXCanvas.height);
-	var pipelineWalls=prototype&&DungeonModules.drawWalls(dungeonContext, dungeonFXContext);
+	var moduleWalls=prototype&&DungeonModules.drawWalls(dungeonContext, dungeonFXContext);
+	var pipelineWalls=moduleWalls&&moduleWalls.pipelineWalls;
 	if (!prototype) rooms.forEach(room => {
 		//top left corner
 		dungeonContext.drawImage(dungeonShapetopleft, origX + cellSize * room[0], origY + cellSize * room[1], cellSize, cellSize);
@@ -204,6 +205,7 @@ function dungeonEdited(skipTextRedraw) {
 	}
 	dungeonContext.drawImage(texture, 0, 0, dungeonCanvas.width, dungeonCanvas.height);
 	dungeonContext.globalCompositeOperation = 'source-over';}
+	if(prototype&&moduleWalls)DungeonModules.drawDoorMarkers(dungeonContext,dungeonFXContext,moduleWalls.thickness);
 	dungeonContext.drawImage(dungeonFXCanvas, 0, 0, dungeonCanvas.width, dungeonCanvas.height);
 	if(prototype) window.DungeonCorners?.applyFades(dungeonContext);
 	// finish
