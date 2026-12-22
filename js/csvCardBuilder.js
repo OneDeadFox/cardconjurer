@@ -1555,12 +1555,88 @@
 		return 'c';
 	}
 
+	function csvSetSymbolFamilies() {
+		return window.FrameProjectStore?.getSetSymbolFamilies?.() || [];
+	}
+
 	function initialCSVSetSymbolCode() {
-		var active = String(card?.setSymbolFamily || document.querySelector('#set-symbol-code')?.value || '').trim();
-		var selected = document.querySelector('#custom-set-symbol-list');
-		var collector = String(document.querySelector('#info-set')?.value || '').trim();
-		return active || (selected && !selected.disabled ? String(selected.value || '').trim() : '') ||
-			(collector.toLowerCase() === 'mtg' ? '' : collector);
+		var families = csvSetSymbolFamilies();
+		var active = String(card?.setSymbolFamily || '').trim().toLowerCase();
+		var collector = String(document.querySelector('#info-set')?.value || '').trim().toLowerCase();
+		var legacyCode = String(document.querySelector('#set-symbol-code')?.value || '').trim().toLowerCase();
+		for (var candidate of [active, collector, legacyCode]) {
+			if (families.some(function (family) { return family.family === candidate; })) return candidate.toUpperCase();
+		}
+		// Do not require a symbol to have been applied to the live card first.
+		if (families.length === 1) return families[0].family.toUpperCase();
+		if (families.length > 1) return '';
+		return (active || legacyCode || (collector === 'mtg' ? '' : collector)).toUpperCase();
+	}
+
+	function refreshCSVSetSymbolFamilies(autoSelect) {
+		var input = document.querySelector('#csv-set-symbol-code');
+		var select = document.querySelector('#csv-set-symbol-family-select');
+		var status = document.querySelector('#csv-set-symbol-status');
+		if (!input || !select || !status) return;
+		var families = csvSetSymbolFamilies();
+		if (autoSelect && !input.value.trim()) input.value = initialCSVSetSymbolCode();
+		var code = input.value.trim().toLowerCase();
+		select.innerHTML = '';
+		var empty = document.createElement('option');
+		empty.value = ''; empty.textContent = 'Choose saved family'; select.appendChild(empty);
+		families.forEach(function (family) {
+			var option = document.createElement('option');
+			option.value = family.family; option.textContent = family.family.toUpperCase(); select.appendChild(option);
+		});
+		var match = families.find(function (family) { return family.family === code; });
+		select.value = match ? match.family : '';
+		if (match) {
+			var names = {c:'Common',u:'Uncommon',r:'Rare',m:'Mythic'};
+			var missing = Object.keys(names).filter(function (rarity) { return !match.assets[rarity]; });
+			status.textContent = missing.length ? code.toUpperCase() + ' — missing: ' + missing.map(function (rarity) { return names[rarity]; }).join(', ') + '.' :
+				code.toUpperCase() + ' ready — Common, Uncommon, Rare and Mythic images saved.';
+		} else {
+			status.textContent = code ? 'No saved custom family for ' + code.toUpperCase() + '. Upload rarity images here, or use a built-in set code.' : 'Choose a saved family, upload all four rarity images, or enter a built-in set code.';
+		}
+	}
+
+	function selectCSVSetSymbolFamily(value) {
+		var input = document.querySelector('#csv-set-symbol-code');
+		if (input && value) input.value = String(value).toUpperCase();
+		refreshCSVSetSymbolFamilies(false);
+	}
+
+	var csvSetSymbolSavePromise = null;
+	function csvSetSymbolFiles() {
+		var files = {};
+		['c','u','r','m'].forEach(function (rarity) { files[rarity] = document.querySelector('#csv-set-symbol-file-' + rarity)?.files?.[0]; });
+		return files;
+	}
+
+	async function saveCSVSetSymbolFamily() {
+		if (csvSetSymbolSavePromise) return csvSetSymbolSavePromise;
+		var button = document.querySelector('#csv-set-symbol-save');
+		var input = document.querySelector('#csv-set-symbol-code');
+		var status = document.querySelector('#csv-set-symbol-status');
+		if (!input || !status) return;
+		if (!window.FrameProjectStore?.saveCustomSetSymbolFamily) { status.textContent = 'The set-symbol library is unavailable.'; return; }
+		if (button) button.disabled = true;
+		try {
+			csvSetSymbolSavePromise = FrameProjectStore.saveCustomSetSymbolFamily(input.value, csvSetSymbolFiles(), {statusSelector:'#csv-set-symbol-status',filePrefix:'#csv-set-symbol-file-'});
+			var family = await csvSetSymbolSavePromise;
+			if (family) selectCSVSetSymbolFamily(family);
+			return family;
+		} finally {
+			csvSetSymbolSavePromise = null;
+			if (button) button.disabled = false;
+		}
+	}
+
+	async function prepareCSVSetSymbolSetup() {
+		if (csvSetSymbolSavePromise) await csvSetSymbolSavePromise;
+		if (Object.values(csvSetSymbolFiles()).some(Boolean)) throw new Error('Click Save and Use Family to finish loading the selected rarity images before previewing or batching.');
+		await window.FrameProjectStore?.ready?.();
+		refreshCSVSetSymbolFamilies(true);
 	}
 
 	function csvDefaultSetSymbolCode() {
@@ -2255,6 +2331,9 @@
 			return;
 		}
 
+		try { await prepareCSVSetSymbolSetup(); }
+		catch (error) { status.textContent = error.message; return; }
+		if (button.disabled || conformanceButton?.disabled) return;
 		var csvState = CSVImporter.getState();
 		var defaultSetSymbolCode = csvDefaultSetSymbolCode();
 		var defaultArtistCredit = csvDefaultArtistCredit();
@@ -2494,8 +2573,8 @@
 	}
 
 	function csvChanged() {
-		var symbolInput = document.querySelector('#csv-set-symbol-code');
-		if (symbolInput && !symbolInput.value.trim()) symbolInput.value = initialCSVSetSymbolCode();
+		// The asset library refreshes the selector when its asynchronous load finishes.
+		Promise.resolve(window.FrameProjectStore?.ready?.()).then(function () { refreshCSVSetSymbolFamilies(true); });
 		var csvState = CSVImporter.getState();
 		var selector = document.querySelector('#csv-card-preview-row');
 		if (!selector) {
@@ -2550,6 +2629,7 @@
 		}
 
 		try {
+			await prepareCSVSetSymbolSetup();
 			var result = buildCard(Number(selector.value));
 			var faceSelector = document.querySelector('#csv-card-preview-face');
 			var requestedFace = faceSelector ? faceSelector.value : 'front';
@@ -2583,6 +2663,8 @@
 	}
 
 
+	window.addEventListener('frameassetschanged', function () { refreshCSVSetSymbolFamilies(true); });
+
 	window.addEventListener('frameprojectschanged', function () {
 		namedTemplateCache = {};
 	});
@@ -2596,6 +2678,9 @@
 
 	window.CSVCardBuilder = {
 		csvChanged: csvChanged,
+		refreshSetSymbolFamilies: refreshCSVSetSymbolFamilies,
+		selectSetSymbolFamily: selectCSVSetSymbolFamily,
+		saveSetSymbolFamily: saveCSVSetSymbolFamily,
 		captureTemplate: captureTemplate,
 		selectArtFolder: selectArtFolder,
 		previewSelectedRow: previewSelectedRow,

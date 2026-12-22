@@ -560,8 +560,12 @@
 		}
 	}
 
-	async function saveCustomSetSymbolFamily(familyValue, files) {
+	async function saveCustomSetSymbolFamily(familyValue, files, options) {
+		options = options || {};
+		var statusSelector = options.statusSelector || '#custom-set-symbol-status';
+		var filePrefix = options.filePrefix || '#custom-set-symbol-file-';
 		try {
+			await ensureReady();
 			var family = validateSetSymbolFamily(familyValue);
 			files = files || {};
 			var existingFamily = getSetSymbolFamilies().find(function (item) { return item.family === family; });
@@ -601,13 +605,15 @@
 				}
 			}
 			['c','u','r','m'].forEach(function (rarity) {
-				var input = document.querySelector('#custom-set-symbol-file-' + rarity);
+				var input = document.querySelector(filePrefix + rarity);
 				if (input) { input.value = ''; }
 			});
 			await refreshAssets(null, null, family);
-			setStatus('#custom-set-symbol-status', 'Saved the ' + family.toUpperCase() + ' Common, Uncommon, Rare, and Mythic set symbols.', false);
+			setStatus(statusSelector, 'Saved the ' + family.toUpperCase() + ' Common, Uncommon, Rare, and Mythic set symbols.', false);
+			return family;
 		} catch (error) {
-			setStatus('#custom-set-symbol-status', error.message, true);
+			setStatus(statusSelector, error.message, true);
+			return null;
 		}
 	}
 
@@ -2023,6 +2029,7 @@
 		applySelectedSetSymbolFamily: applySelectedSetSymbolFamily,
 		deleteSelectedSetSymbolFamily: deleteSelectedSetSymbolFamily,
 		getCustomSetSymbolSource: getCustomSetSymbolSource,
+		getSetSymbolFamilies: getSetSymbolFamilies,
 		applyCustomSetSymbolFamily: applyCustomSetSymbolFamily,
 		saveSourceAsset: saveSourceAsset,
 		getAssetSource: getAssetSource,
