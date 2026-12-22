@@ -1527,7 +1527,6 @@
 	}
 
 	function applyMappedFeatures(result) {
-		restoreRegisteredFeatureDefaults(result);
 		var applied = [];
 		var watermarkChanged = false;
 		Object.keys(result.features || {}).forEach(function (target) {
@@ -1571,10 +1570,30 @@
 
 	function loadedCSVSetSymbol() {
 		var source = String(card.setSymbolSource || '');
-		return !!(card.setSymbolBounds && !card.setSymbolBounds.hidden &&
+		if (!(card.setSymbolBounds && !card.setSymbolBounds.hidden &&
 			source && !/\/blank\.png(?:[?#]|$)/i.test(source) &&
 			typeof setSymbol !== 'undefined' && setSymbol.complete && setSymbol.naturalWidth > 0 &&
-			setSymbol.naturalHeight > 0 && Number(card.setSymbolZoom) > 0);
+			setSymbol.naturalHeight > 0)) return false;
+		// Check the same destination geometry used by drawSetSymbol, not just image loading.
+		var zoom = Number(card.setSymbolZoom);
+		var width = Number(setSymbol.width) * zoom, height = Number(setSymbol.height) * zoom;
+		var x = scaleX(Number(card.setSymbolX)), y = scaleY(Number(card.setSymbolY));
+		if (![width,height,x,y].every(Number.isFinite) || width < 1 || height < 1) return false;
+		var angle = (Number(card.setSymbolRotate) || 0) * Math.PI / 180;
+		var halfWidth = (Math.abs(Math.cos(angle)) * width + Math.abs(Math.sin(angle)) * height) / 2;
+		var halfHeight = (Math.abs(Math.sin(angle)) * width + Math.abs(Math.cos(angle)) * height) / 2;
+		var cx = x + width / 2, cy = y + height / 2;
+		return cx + halfWidth > 0 && cy + halfHeight > 0 &&
+			cx - halfWidth < cardCanvas.width && cy - halfHeight < cardCanvas.height;
+	}
+
+	function validateFinalCSVSetSymbol(result) {
+		if (!result.resolvedSetSymbolCode || result.setSymbolProblem || card.setSymbolBounds?.hidden) return;
+		if (loadedCSVSetSymbol()) return;
+		result.setSymbolProblem = 'Set symbol ' + result.resolvedSetSymbolCode.toUpperCase() +
+			' is not visible after CSV placement controls. Check Set Symbol X, Y, and Scale.';
+		result.warnings.push(result.setSymbolProblem);
+		result.appliedSetSymbol = 'Unavailable';
 	}
 
 	async function applyMappedSetSymbol(result) {
@@ -1582,6 +1601,7 @@
 		var rarityInput = document.querySelector('#set-symbol-rarity');
 		var mappedCode = String(result.fields.setCode || '').trim();
 		var setCode = mappedCode || String(result.defaultSetSymbolCode || '').trim() || String(card.setSymbolFamily || '').trim();
+		result.resolvedSetSymbolCode = setCode;
 		// Use the same effective code for the collector line and the rarity symbol.
 		// Resolve this before checking hidden symbol bounds so alternate faces still get their set code.
 		if (setCode) {
@@ -1736,9 +1756,13 @@
 		await applyMappedArt(result);
 		await waitForCardFonts();
 		result.appliedFrameType = await applyMappedFrame(result);
-		await applyMappedSetSymbol(result);
 		result.appliedImageFields = await applyMappedImageFields(result);
+		// Restore captured feature controls before loading/fitting the rarity symbol.
+		// Explicit CSV feature mappings still run last and may override that placement.
+		restoreRegisteredFeatureDefaults(result);
+		await applyMappedSetSymbol(result);
 		applyMappedFeatures(result);
+		validateFinalCSVSetSymbol(result);
 
 		if (typeof bottomInfoEdited === 'function') {
 			await bottomInfoEdited();
