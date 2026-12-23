@@ -644,7 +644,7 @@
 		if(!field && window.CanvasDesignTools?.standardTextKey){
 			// Legacy projects may already have renamed custom labels but still
 			// carry generated keys. Only bind a unique recognized custom field.
-			var matches=Object.entries(cardData.text||{}).filter(([candidate,text])=>candidate.startsWith('custom-text-')&&text.customField&&CanvasDesignTools.standardTextKey(text.csvFieldLabel||text.name)===key);
+			var matches=Object.entries(cardData.text||{}).filter(([candidate,text])=>text.customField && (text.sectionField===key || CanvasDesignTools.standardTextKey(text.csvFieldLabel||text.name)===key));
 			if(matches.length===1)field=matches[0][1];
 			else if(matches.length>1){
 				if(String(value||'').trim())warnings.push('Multiple custom fields match standard text field "'+key+'"; assign one standard field.');
@@ -740,7 +740,23 @@
 		if (isMapped(fields, ['typeLine', 'supertype1', 'supertype2', 'supertype3', 'cardType1', 'cardType2', 'cardType3', 'subtype1', 'subtype2', 'subtype3'])) {
 			setTextbox(cardData, 'type', assembleTypeLine(fields), warnings);
 		}
-		applyAbilityFields(cardData, fields, warnings);
+		// A Take Point project can use the attached Prototype section as the
+		// keyword lane. Move the standalone keyword there, leaving the real
+		// rules in the regular rules box; do not change the source CSV.
+		var abilityFields = fields;
+		if (/^takepoint(?:template)?$/i.test(normalizeFrameValue(fields.template)) &&
+			/^\s*Take Point\s*(?:\r?\n|$)/i.test(String(fields.ability1 || ''))) {
+			var pointFields = Object.entries(cardData.text || {}).filter(function (entry) {
+				var field=entry[1];
+				return !field.hidden && (entry[0]==='prototype' || field.sectionField==='prototype' ||
+					normalizeFrameValue(field.csvFieldLabel || field.name)==='takepoint');
+			});
+			if (pointFields.length === 1) {
+				pointFields[0][1].text = 'Take Point';
+				abilityFields = Object.assign({}, fields, {ability1:String(fields.ability1).replace(/^\s*Take Point\s*(?:\r?\n|$)/i,'').trimStart()});
+			} else warnings.push('The selected template does not contain a unique Take Point ability field.');
+		}
+		applyAbilityFields(cardData, abilityFields, warnings);
 		if (isMapped(fields, ['power', 'toughness'])) {
 			setTextbox(cardData, 'pt', assemblePowerToughness(fields, false), warnings);
 		}
@@ -1646,6 +1662,7 @@
 	}
 
 	function loadedCSVSetSymbol() {
+		if (card.csvTransformBack) return false;
 		var source = String(card.setSymbolSource || '');
 		if (!(card.setSymbolBounds && !card.setSymbolBounds.hidden &&
 			source && !/\/blank\.png(?:[?#]|$)/i.test(source) &&
@@ -1665,6 +1682,7 @@
 	}
 
 	function validateFinalCSVSetSymbol(result) {
+		if (result.transformFace === 'back') return;
 		if (!result.resolvedSetSymbolCode || result.setSymbolProblem || card.setSymbolBounds?.hidden) return;
 		if (loadedCSVSetSymbol()) return;
 		result.setSymbolProblem = 'Set symbol ' + result.resolvedSetSymbolCode.toUpperCase() +
@@ -1674,6 +1692,7 @@
 	}
 
 	async function applyMappedSetSymbol(result) {
+		card.csvTransformBack = result.transformFace === 'back';
 		var codeInput = document.querySelector('#set-symbol-code');
 		var rarityInput = document.querySelector('#set-symbol-rarity');
 		var mappedCode = String(result.fields.setCode || '').trim();
@@ -1685,6 +1704,10 @@
 			card.infoSet = setCode.toUpperCase();
 			result.card.infoSet = card.infoSet;
 			setInputValue('#info-set', card.infoSet);
+		}
+		if (result.transformFace === 'back') {
+			result.appliedSetSymbol = 'Not applicable — transform back';
+			return;
 		}
 		var rarity = normalizeCSVSetSymbolRarity(result.fields.rarity || card.infoRarity || (rarityInput && rarityInput.value));
 		if (card.setSymbolBounds?.hidden) {
@@ -1771,6 +1794,50 @@
 		}
 	}
 
+	// Reserve a fixed, card-height-relative indicator diameter and gap from the
+	// left edge of the final type field, including custom Boss layouts.
+	function applyCSVBackColorIndicator(result) {
+		card.csvTransformBack = result.transformFace === 'back';
+		delete card.csvBackColorIndicator;
+		if (result.transformFace !== 'back') return;
+		// A face with its own mana cost already communicates its color.
+		if (String(result.fields.manaCost || '').trim()) {
+			result.colorIndicatorStatus = 'Not needed — back face has a mana cost';
+			return;
+		}
+		var colors = parseFrameColors(result.fields.color, result.fields.colorIdentity, '');
+		colors = ['W','U','B','R','G'].filter(function (color) {return colors.includes(color);});
+		if (!colors.length) {
+			result.colorIndicatorStatus = 'Not needed — colorless back face';
+			return;
+		}
+		var typeEntry = Object.entries(card.text || {}).find(function (entry) {
+			var field = entry[1];
+			return !field.hidden && (entry[0] === 'type' ||
+				(typeof cardTextSemanticRole === 'function' && cardTextSemanticRole(field, entry[0]) === 'type'));
+		});
+		var field = typeEntry && typeEntry[1];
+		// Omit a pip only when colorless or a mana cost supplies the color;
+		// otherwise a missing or unusable type-line box is a layout error.
+		if (!field || ![field.x,field.y,field.width,field.height].every(function (value) {return Number.isFinite(Number(value));}) ||
+			Number(field.height) <= 0 || Number(field.rotation || 0) !== 0) {
+			result.colorIndicatorProblem = 'Colored transform back has no usable horizontal type-line field for its color indicator.';
+			return;
+		}
+		var diameter = .019, gap = .0045;
+		var shift = (diameter + gap) * card.height / card.width;
+		if (Number(field.width) <= shift) {
+			result.colorIndicatorProblem = 'Type-line field is too narrow to reserve the color indicator.';
+			return;
+		}
+		field.x = Number(field.x) + shift;
+		field.width = Number(field.width) - shift;
+		// The renderer derives the fixed circle position from the shifted type
+		// field. This follows the actual type-line location in a custom template.
+		card.csvBackColorIndicator = {typeKey:typeEntry[0], colors:colors, diameter:diameter, gap:gap};
+		result.colorIndicatorStatus = 'Applied — ' + colors.join('');
+	}
+
 	async function applyPreviewToCurrentCard(result, audit) {
 		if (result.defaultSetSymbolCode === undefined) result.defaultSetSymbolCode = csvDefaultSetSymbolCode();
 		if (result.defaultArtistCredit === undefined) result.defaultArtistCredit = csvDefaultArtistCredit();
@@ -1805,6 +1872,8 @@
 			}
 		}
 		card.csvImport = JSON.parse(JSON.stringify(result.card.csvImport));
+		card.csvTransformBack = result.transformFace === 'back';
+		delete card.csvBackColorIndicator;
 		await applyMappedOrientation(result);
 
 		['infoNumber', 'infoRarity', 'infoSet', 'infoLanguage', 'infoYear', 'infoArtist'].forEach(function (key) {
@@ -1852,6 +1921,7 @@
 		restoreRegisteredFeatureDefaults(result);
 		await applyMappedSetSymbol(result);
 		applyMappedFeatures(result);
+		applyCSVBackColorIndicator(result);
 		validateFinalCSVSetSymbol(result);
 
 		if (typeof bottomInfoEdited === 'function') {
@@ -1940,13 +2010,13 @@
 	}
 
 	var DEFAULT_BATCH_REDUCTION = 27;
-	var FLAVOR_REMOVAL_REDUCTION = 29;
+	var FLAVOR_REMOVAL_REDUCTION = DEFAULT_BATCH_REDUCTION;
 
 	function removeOverLimitFlavor(textFields, fits) {
 		var removed = [];
 		var seen = new Set();
 		(fits || []).forEach(function (fit) {
-			if (!fit || !(fit.reduction > FLAVOR_REMOVAL_REDUCTION) || seen.has(fit.key)) return;
+			if (!fit || (!fit.failed && !(fit.reduction >= FLAVOR_REMOVAL_REDUCTION)) || seen.has(fit.key)) return;
 			var field = textFields && textFields[fit.key];
 			if (!field || field.hidden) return;
 			var original = String(field.text || '');
@@ -1971,7 +2041,7 @@
 		renderResult.defaultArtistCredit = job.defaultArtistCredit;
 		if (audit) audit.renderResult = renderResult;
 		await applyPreviewToCurrentCard(renderResult, audit);
-		if (renderResult.setSymbolProblem && !audit) throw new Error(renderResult.setSymbolProblem);
+		if ((renderResult.setSymbolProblem || renderResult.colorIndicatorProblem) && !audit) throw new Error(renderResult.setSymbolProblem || renderResult.colorIndicatorProblem);
 		if (audit) audit.layoutReady = true;
 		// Named template loads do not always use the frame image tracker.
 		// Check their actual frame and mask images before declaring conformance.
@@ -2070,7 +2140,12 @@
 			var actualSymbol = String(result.appliedSetSymbol || '');
 			var symbolOK = !!expectedCode && validRarity && !result.setSymbolProblem &&
 				actualSymbol.split(' ')[0] === symbolLabel && loadedCSVSetSymbol();
-			add('Set symbol / rarity', symbolOK ? 'PASS' : 'FAIL',
+			if (entry.face === 'back') {
+				add('Set symbol / rarity', card.csvTransformBack && !loadedCSVSetSymbol() ? 'PASS' : 'FAIL',
+					'Not applicable — rarity set symbol intentionally omitted on transform back.');
+				add('Color indicator', result.colorIndicatorProblem || !result.colorIndicatorStatus ? 'FAIL' : 'PASS',
+					result.colorIndicatorProblem || result.colorIndicatorStatus || 'Back-face color indicator was not evaluated.');
+			} else add('Set symbol / rarity', symbolOK ? 'PASS' : 'FAIL',
 				'Expected ' + (expectedCode ? symbolLabel : '(set code missing)') + '; CSV rarity ' + (expectedRarity || '(blank)') +
 				'; applied ' + (actualSymbol || '(none)') + '; ' + (card.setSymbolBounds?.hidden ? 'hidden by template' :
 				result.setSymbolProblem || (loadedCSVSetSymbol() ? 'image loaded and placed on canvas' : 'no visible image or invalid placement')) +
@@ -2119,7 +2194,7 @@
 			'Passed: ' + (totalCards - failed.length), 'Failed: ' + failed.length,
 			'CSV rows with failed faces: ' + new Set(failed.map(function (record) {return record.identity.row;})).size,
 			'Faces with flavor removed: ' + records.filter(function (record) {return record.removedFlavor.length;}).length,
-			'Production reduction limit: −' + limit + ' px; flavor removed when reduction exceeds ' + FLAVOR_REMOVAL_REDUCTION + ' px',
+			'Production reduction limit: −' + limit + ' px; flavor removed when reduction reaches or exceeds ' + FLAVOR_REMOVAL_REDUCTION + ' px',
 			'Font-size-only retry candidates: ' + retryable.length,
 			'Largest required retry reduction: ' + (retryable.length ? '−' + largest + ' px' : 'None'),
 			'No PNG or ZIP files generated. CSV and saved templates are unchanged.',
@@ -2627,7 +2702,7 @@
 							prepared.removedFlavor.forEach(function (removal) {
 									var fitted = (window.CardTextFitResults || []).find(function (fit) { return fit.key === removal.key; });
 									warnings.push(removal.field + ': flavor text removed automatically (original reduction −' +
-										removal.reduction + ' px exceeded −' + FLAVOR_REMOVAL_REDUCTION + ' px' +
+										removal.reduction + ' px; threshold −' + FLAVOR_REMOVAL_REDUCTION + ' px or unresolved overflow' +
 										(fitted ? '; new reduction −' + fitted.reduction + ' px' : '') + ').');
 								});
 							if (warnings.length) {

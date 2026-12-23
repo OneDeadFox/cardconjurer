@@ -87,6 +87,7 @@
 			type:'type',typeline:'type',cardtype:'type',cardtypeline:'type',
 			pt:'pt',powertoughness:'pt',powerandtoughness:'pt',rules:'rules',rulestext:'rules',
 			loyalty:'loyalty',defense:'defense',defence:'defense'};
+		if (['altpt','alternatept','altpowertoughness','alternatepowertoughness','takepointpt','takepointpowertoughness'].includes(normalized)) return 'pt2';
 		var secondary=normalized.endsWith('2'),base=secondary?normalized.slice(0,-1):normalized;
 		var role=Object.prototype.hasOwnProperty.call(aliases,base)?aliases[base]:'';
 		return secondary?(['title','mana','type','pt','rules'].includes(role)?role+'2':''):role;
