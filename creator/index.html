@@ -1121,6 +1121,9 @@
 								<h5 class='padding margin-bottom input-description'>If the CSV uses Art File or a custom image field, select the folder containing those images. Filenames may include subfolders.</h5>
 								<button class='input margin-bottom' onclick='CSVCardBuilder.selectArtFolder();'>Select Art Folder</button>
 								<h5 id='csv-art-folder-status' class='padding margin-bottom input-description'>No art folder selected. The folder and its files remain on this computer.</h5>
+								<label for='csv-default-artist' class='input-description'>Default artist credit</label>
+								<input id='csv-default-artist' type='text' class='input margin-bottom' placeholder='e.g. MIJO' aria-label='Default artist credit for CSV batch'>
+								<h5 class='padding margin-bottom input-description'>Used when the CSV does not specify an artist for the card.</h5>
 								<div class='readable-background padding margin-bottom'>
 									<h5 class='padding margin-bottom input-description'>Batch Set Symbols &amp; Rarity</h5>
 									<label for='csv-set-symbol-family-select' class='input-description'>Saved custom set-symbol family</label>
@@ -1162,9 +1165,6 @@
 								<button class='input margin-bottom' onclick='CSVCardBuilder.captureTemplate();'>Capture Current Card as Fallback Template</button>
 								<h5 id='csv-template-status' class='padding margin-bottom input-description'>No fallback template captured. Rows with a saved Template name can still render.</h5>
 
-								<label for='csv-default-artist' class='input-description'>Default artist credit</label>
-								<input id='csv-default-artist' type='text' class='input margin-bottom' placeholder='e.g. MIJO' aria-label='Default artist credit for CSV batch'>
-								<h5 class='padding margin-bottom input-description'>Used when the CSV does not specify an artist for the card.</h5>
 								<h5 class='padding margin-bottom input-description'>Check all included rows or export the card images.</h5>
 								<button id='csv-batch-export' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch();'>Generate and Download CSV Batch</button>
 								<button id='csv-batch-conformance' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch(true);'>Run Conformance Batch (Report Only)</button>

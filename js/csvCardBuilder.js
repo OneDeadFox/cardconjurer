@@ -1289,6 +1289,7 @@
 		}
 		activeArtObjectUrl = nextObjectUrl;
 		result.appliedArt = resolvedArt.label;
+		result.appliedArtSource = resolvedArt.source;
 
 		setInputValue('#art-x', scaleX(card.artX) - scaleWidth(card.marginX || 0));
 		setInputValue('#art-y', scaleY(card.artY) - scaleHeight(card.marginY || 0));
@@ -1770,7 +1771,7 @@
 		}
 	}
 
-	async function applyPreviewToCurrentCard(result) {
+	async function applyPreviewToCurrentCard(result, audit) {
 		if (result.defaultSetSymbolCode === undefined) result.defaultSetSymbolCode = csvDefaultSetSymbolCode();
 		if (result.defaultArtistCredit === undefined) result.defaultArtistCredit = csvDefaultArtistCredit();
 		applyCSVArtistCredit(result);
@@ -1829,10 +1830,23 @@
 		if (result.transformFace && !result.appliedTemplateName) {
 			applyTransformLayout(result);
 		}
-		await applyMappedArt(result);
+		try {
+			await applyMappedArt(result);
+		} catch (error) {
+			if (!audit) throw error;
+			audit.artError = error.message || String(error);
+			// Never assess the previous card's art after a failed load.
+			uploadArt('/img/blank.png', '');
+			await waitForImage(art, 'Blank art placeholder');
+		}
 		await waitForCardFonts();
 		result.appliedFrameType = await applyMappedFrame(result);
-		result.appliedImageFields = await applyMappedImageFields(result);
+		try {
+			result.appliedImageFields = await applyMappedImageFields(result);
+		} catch (error) {
+			if (!audit) throw error;
+			audit.imageError = error.message || String(error);
+		}
 		// Restore captured feature controls before loading/fitting the rarity symbol.
 		// Explicit CSV feature mappings still run last and may override that placement.
 		restoreRegisteredFeatureDefaults(result);
@@ -1951,12 +1965,14 @@
 		return removed;
 	}
 
-	async function prepareBatchCard(job, face) {
+	async function prepareBatchCard(job, face, audit) {
 		var renderResult = renderResultForFace(job.result, face);
 		renderResult.defaultSetSymbolCode = job.defaultSetSymbolCode;
 		renderResult.defaultArtistCredit = job.defaultArtistCredit;
-		await applyPreviewToCurrentCard(renderResult);
-		if (renderResult.setSymbolProblem) throw new Error(renderResult.setSymbolProblem);
+		if (audit) audit.renderResult = renderResult;
+		await applyPreviewToCurrentCard(renderResult, audit);
+		if (renderResult.setSymbolProblem && !audit) throw new Error(renderResult.setSymbolProblem);
+		if (audit) audit.layoutReady = true;
 		// Named template loads do not always use the frame image tracker.
 		// Check their actual frame and mask images before declaring conformance.
 		for (var frame of card.frames || []) {
@@ -1973,6 +1989,7 @@
 		});
 		// Work on the fully mapped live text, not the CSV or the saved project.
 		// This also handles alternate faces and numbered rules boxes.
+		if (audit) audit.beforeFits = snapshotConformanceFits();
 		var removedFlavor = removeOverLimitFlavor(card.text, window.CardTextFitResults);
 		if (removedFlavor.length) {
 			await drawText();
@@ -1987,9 +2004,165 @@
 		if (typeof drawCard === 'function') {
 			drawCard();
 		}
+		if (audit) {
+			audit.afterFits = snapshotConformanceFits();
+			audit.removedFlavor = removedFlavor;
+		}
 		return {removedFlavor:removedFlavor, warnings:renderResult.warnings.filter(function (warning) {
 			return !originalFitWarnings.includes(warning);
 		})};
+	}
+
+	// Report-only diagnostics use the same mapped layout and two-pass text fitting as export.
+	function snapshotConformanceFits() {
+		return (window.CardTextFitResults || []).filter(function (fit) {
+			return fit && String(card.text?.[fit.key]?.text || '').trim() && !card.text[fit.key].hidden;
+		}).map(function (fit) { return Object.assign({}, fit, {obstacles:(fit.obstacles || []).slice()}); });
+	}
+
+	function conformanceArtPlacement() {
+		var zoom = Number(card.artZoom), w = art.width * zoom, h = art.height * zoom;
+		var x = scaleX(Number(card.artX)), y = scaleY(Number(card.artY));
+		if (![w,h,x,y].every(Number.isFinite) || w < 1 || h < 1) return false;
+		var angle = (Number(card.artRotate) || 0) * Math.PI / 180;
+		var hw = (Math.abs(Math.cos(angle)) * w + Math.abs(Math.sin(angle)) * h) / 2;
+		var hh = (Math.abs(Math.sin(angle)) * w + Math.abs(Math.cos(angle)) * h) / 2;
+		var b = card.artBounds || {x:0,y:0,width:1,height:1};
+		var bx = scaleX(b.x), by = scaleY(b.y), bw = scaleWidth(b.width), bh = scaleHeight(b.height);
+		return bw > 0 && bh > 0 && x+w/2+hw > bx && x+w/2-hw < bx+bw &&
+			y+h/2+hh > by && y+h/2-hh < by+bh;
+	}
+
+	async function inspectConformanceFace(entry, limit) {
+		var audit = {}, checks = [], fits = [], failures = [], warnings = [];
+		var add = function (area, state, detail) { checks.push({area:area,state:state,detail:detail}); };
+		var expectedFields = entry.face === 'back' ? entry.job.result.alternateFields : entry.job.result.fields;
+		var expectedCode = String(expectedFields?.setCode || entry.job.defaultSetSymbolCode || '').trim().toUpperCase();
+		var expectedRarity = String(expectedFields?.rarity || '').trim();
+		var expectedArt = String(expectedFields?.artUrl || expectedFields?.artFile || '').trim();
+		var template = expectedFields?.template || [expectedFields?.frameType,expectedFields?.frameVariant].filter(Boolean).join(' / ') || 'Captured template';
+		try {
+			var prepared = await prepareBatchCard(entry.job, entry.face, audit);
+			warnings = prepared.warnings;
+		} catch (error) {
+			add('Layout / render', 'FAIL', error.message || String(error));
+		}
+		if (!audit.layoutReady) {
+			add('Set code', 'NOT CHECKED', 'Expected ' + (expectedCode || '(not configured)') + '; layout was not prepared.');
+			add('Set symbol', 'NOT CHECKED', 'Expected ' + (expectedCode || '(not configured)') + ' / ' + (expectedRarity || '(no CSV rarity)') + '; layout was not prepared.');
+			add('Art', 'NOT CHECKED', 'Expected ' + (expectedArt || '(not mapped)') + '; layout was not prepared.');
+			add('Text fit', 'NOT CHECKED', 'Layout was not prepared.');
+		} else {
+			var result = audit.renderResult;
+			template = result.appliedTemplateName || result.appliedBuiltInLayout || result.appliedFrameType || template;
+			var actualCode = String(card.infoSet || '').trim().toUpperCase();
+			var footerEnabled = !!document.querySelector('#enableCollectorInfo')?.checked;
+			var footerField = Object.values(card.bottomInfo || {}).some(function (field) {
+				return !field.hidden && /\{elemidinfo-set\}/i.test(String(field.text || ''));
+			});
+			var codeOK = !!expectedCode && actualCode === expectedCode && footerEnabled && footerField;
+			add('Set code / collector footer', codeOK ? 'PASS' : 'FAIL',
+				'Expected ' + (expectedCode || '(not configured)') + '; actual ' + (actualCode || '(blank)') +
+				'; collector info ' + (footerEnabled ? 'enabled' : 'disabled') + '; set-code field ' + (footerField ? 'present' : 'missing'));
+			var rarity = normalizeCSVSetSymbolRarity(expectedRarity || card.infoRarity);
+			var validRarity = /^(c|u|r|m|common|uncommon|rare|mythic(?: rare)?)$/i.test(expectedRarity);
+			var symbolLabel = expectedCode + '-' + rarity.toUpperCase();
+			var actualSymbol = String(result.appliedSetSymbol || '');
+			var symbolOK = !!expectedCode && validRarity && !result.setSymbolProblem &&
+				actualSymbol.split(' ')[0] === symbolLabel && loadedCSVSetSymbol();
+			add('Set symbol / rarity', symbolOK ? 'PASS' : 'FAIL',
+				'Expected ' + (expectedCode ? symbolLabel : '(set code missing)') + '; CSV rarity ' + (expectedRarity || '(blank)') +
+				'; applied ' + (actualSymbol || '(none)') + '; ' + (card.setSymbolBounds?.hidden ? 'hidden by template' :
+				result.setSymbolProblem || (loadedCSVSetSymbol() ? 'image loaded and placed on canvas' : 'no visible image or invalid placement')) +
+				(validRarity ? '' : '; missing or unrecognized CSV rarity'));
+			var artSource = String(result.appliedArtSource || '');
+			var artOK = !!expectedArt && !audit.artError && artSource && !/\/blank\.png(?:[?#]|$)/i.test(artSource) &&
+				art.complete && art.naturalWidth > 0 && art.naturalHeight > 0 && conformanceArtPlacement();
+			add('Art / art bounds', artOK ? 'PASS' : 'FAIL',
+				'Expected ' + (expectedArt || '(no face-specific art mapped)') + '; applied ' + (result.appliedArt || '(none)') +
+				'; ' + (audit.artError || (artOK ? art.naturalWidth + ' × ' + art.naturalHeight + ' px; image intersects art bounds' :
+				'no verified face-specific image or valid art placement')));
+			if (audit.imageError) add('Custom image fields', 'FAIL', audit.imageError);
+			if (audit.afterFits) {
+				fits = audit.afterFits;
+				failures = currentMinimumTextFailures(entry.identity, limit);
+				var measuredKeys = new Set(fits.map(function (fit) {return fit.key;}));
+				var missing = Object.keys(card.text || {}).filter(function (key) {
+					var field = card.text[key];
+					return !field.hidden && String(field.text || '').trim() && !measuredKeys.has(key);
+				});
+				add('Text fit', failures.length || missing.length ? 'FAIL' : 'PASS',
+					fits.length + ' nonempty visible field(s) measured; ' + failures.length + ' outside production limit or overflowing' +
+					(missing.length ? '; unmeasured fields: ' + missing.join(', ') : ''));
+				warnings.filter(function (warning) {
+					return /does not contain|multiple custom fields match|mapping target.*not present|custom image field.*not present|frame type.*(?:unavailable|not recognized)|alternate-face text fields are blank/i.test(warning);
+				}).forEach(function (warning) {add('Template / mapped content', 'FAIL', warning);});
+			} else add('Text fit', 'NOT CHECKED', 'Rendering or asset verification stopped before final text measurement.');
+			try { cardCanvas.getContext('2d').getImageData(0,0,1,1); }
+			catch (error) { add('Canvas exportability', 'FAIL', error.message || String(error)); }
+		}
+		return {identity:entry.identity, template:template, checks:checks, fits:fits, beforeFits:audit.beforeFits || [],
+			removedFlavor:audit.removedFlavor || [], failures:failures, warnings:warnings,
+			passed:checks.every(function (check) {return check.state === 'PASS';}),
+			retryable:checks.every(function (check) {return check.state === 'PASS' || check.area === 'Text fit';}) &&
+				isRetryableTextFailure(failures) && !checks.some(function (check) {return /unmeasured fields/.test(check.detail);})};
+	}
+
+	function detailedConformanceReport(records, totalCards, limit) {
+		var failed = records.filter(function (record) {return !record.passed;});
+		var retryable = failed.filter(function (record) {return record.retryable;});
+		var largest = retryable.reduce(function (max, record) {
+			return record.failures.reduce(function (value, fit) {return Math.max(value, fit.reduction);}, max);
+		}, 0);
+		var lines = ['CardConjurer CSV Conformance Report', 'Generated: ' + new Date().toLocaleString(), '',
+			'SUMMARY', '-------', 'Card faces checked or attempted: ' + totalCards,
+			'Passed: ' + (totalCards - failed.length), 'Failed: ' + failed.length,
+			'CSV rows with failed faces: ' + new Set(failed.map(function (record) {return record.identity.row;})).size,
+			'Faces with flavor removed: ' + records.filter(function (record) {return record.removedFlavor.length;}).length,
+			'Production reduction limit: −' + limit + ' px; flavor removed when reduction exceeds ' + FLAVOR_REMOVAL_REDUCTION + ' px',
+			'Font-size-only retry candidates: ' + retryable.length,
+			'Largest required retry reduction: ' + (retryable.length ? '−' + largest + ' px' : 'None'),
+			'No PNG or ZIP files generated. CSV and saved templates are unchanged.',
+			'Asset checks verify loaded images and placement, not the artistic correctness or pixel-level visibility of their content.', '',
+			'FAILURES BY CHECK', '-----------------'];
+		var categories = new Map();
+		failed.forEach(function (record) {
+			var unique = new Set(record.checks.filter(function (check) {return check.state !== 'PASS';}).map(function (check) {return check.area;}));
+			unique.forEach(function (area) {categories.set(area, (categories.get(area) || 0) + 1);});
+		});
+		categories.forEach(function (count, area) {lines.push(area + ': ' + count + ' face(s) failed or not checked');});
+		if (!categories.size) lines.push('None');
+		lines.push('', 'FAILED FACES', '------------');
+		var heading = function (record) {return 'Row ' + record.identity.row + ' | ' + record.identity.imageName + ' | ' + record.identity.face;};
+		if (!failed.length) lines.push('None');
+		failed.forEach(function (record) {
+			lines.push(heading(record));
+			record.checks.filter(function (check) {return check.state !== 'PASS';}).forEach(function (check) {
+				lines.push('  [' + check.state + '] ' + check.area + ': ' + check.detail);
+			});
+			record.failures.forEach(function (fit) {
+				lines.push('  Text / ' + fit.field + ': ' + textFailureReason(fit) +
+					(fit.overLimit ? '; ' + (fit.reduction-fit.limit) + ' px beyond limit' : '') +
+					(fit.failed ? '; exact further reduction unknown' : ''));
+			});
+		});
+		lines.push('', 'ALL FACES — DETAILED CHECKS', '---------------------------');
+		records.slice().sort(function (a,b) {return a.identity.row-b.identity.row || (a.identity.faceKey === 'front' ? -1 : b.identity.faceKey === 'front' ? 1 : 0);}).forEach(function (record) {
+			lines.push('', (record.passed ? '[PASS] ' : '[FAIL] ') + heading(record), '  Template: ' + record.template);
+			record.checks.forEach(function (check) {lines.push('  [' + check.state + '] ' + check.area + ': ' + check.detail);});
+			record.fits.forEach(function (fit) {
+				var before = record.beforeFits.find(function (item) {return item.key === fit.key;});
+				var removed = record.removedFlavor.some(function (item) {return item.key === fit.key;});
+				lines.push('    ' + (fit.label || fit.key) + ' [' + fit.key + ']: ' +
+					(before ? 'initial −' + before.reduction + ' px' + (before.failed ? ' (overflow)' : '') + '; ' : '') +
+					(removed ? 'flavor removed; ' : '') + 'final −' + fit.reduction + ' px; ' +
+					(fit.failed ? 'OVERFLOW at smallest available size; additional reduction unknown' :
+					fit.reduction > limit ? 'FAIL — ' + (fit.reduction-limit) + ' px beyond limit' : 'PASS — ' + (limit-fit.reduction) + ' px remaining') +
+					(fit.obstacles.length ? '; constrained by ' + fit.obstacles.join(', ') : ''));
+			});
+			record.warnings.forEach(function (warning) {lines.push('  Note: ' + warning);});
+		});
+		return lines.join('\r\n');
 	}
 
 	function facesForResult(result) {
@@ -2332,7 +2505,11 @@
 		}
 
 		try { await prepareCSVSetSymbolSetup(); }
-		catch (error) { status.textContent = error.message; return; }
+		catch (error) {
+			status.textContent = error.message;
+			if (conformanceOnly) downloadBlob(new Blob(['CardConjurer CSV Conformance Report\r\nBatch setup error — no cards checked.\r\n' + status.textContent], {type:'text/plain;charset=utf-8'}), 'CSV Conformance Report.txt');
+			return;
+		}
 		if (button.disabled || conformanceButton?.disabled) return;
 		var csvState = CSVImporter.getState();
 		var defaultSetSymbolCode = csvDefaultSetSymbolCode();
@@ -2342,6 +2519,7 @@
 		var preflight = {failures:[], validationFailures:[]};
 		var failedCards = [];
 		var warningCards = [];
+		var conformanceRecords = [];
 		var usedNamesByChunk = new Map();
 		for (var rowIndex = 0; rowIndex < csvState.rows.length; rowIndex++) {
 			var mapped = collectMappedRow(csvState, rowIndex);
@@ -2364,6 +2542,10 @@
 				identity.imageName = uniqueFileName(identity.imageName.replace(/\.png$/i, ''), '.png', usedCardNames);
 				if (buildError) {
 					preflight.validationFailures.push(Object.assign({}, identity, {message:buildError.message || 'could not build card'}));
+					if (conformanceOnly) conformanceRecords.push({identity:identity,template:mapped.fields.template || mapped.fields.frameType || 'Unknown',
+						checks:[{area:'CSV / template validation',state:'FAIL',detail:buildError.message || 'could not build card'},
+						{area:'Set code / set symbol / art / text fit',state:'NOT CHECKED',detail:'Card could not be built.'}],
+						fits:[],beforeFits:[],removedFlavor:[],failures:[],warnings:[],passed:false,retryable:false});
 				} else {
 					entries.push({job:job, face:face, identity:identity, chunkName:chunkName, imageIndex:totalCards - 1});
 				}
@@ -2417,6 +2599,16 @@
 						status.textContent = stageLabel + (conformanceOnly ? 'Checking ' : isRetry ? 'Retrying ' : 'Rendering ') +
 							(stageSize ? (stageCompleted + 1) + ' of ' + stage.total + ' (' + (completed + 1) + '/' + passTotal + ' overall)' : (completed + 1) + ' of ' + passTotal) +
 							': ' + identity.name + ' (' + identity.face + ')…';
+						if (conformanceOnly) {
+							var record;
+							try { record = await inspectConformanceFace(entry, limit); }
+							catch (error) { record = {identity:identity,template:'Unknown',checks:[{area:'Conformance',state:'FAIL',detail:error.message || String(error)},
+								{area:'Remaining checks',state:'NOT CHECKED',detail:'Unexpected diagnostic error.'}],fits:[],beforeFits:[],removedFlavor:[],failures:[],warnings:[],passed:false,retryable:false}; }
+							conformanceRecords.push(record);
+							if (record.passed) addedCards++;
+							completed++; stageCompleted++; progress.value = completed;
+							continue;
+						}
 						try {
 							var prepared = await prepareBatchCard(entry.job, entry.face);
 							var failures = currentMinimumTextFailures(identity, limit);
@@ -2505,10 +2697,7 @@
 			}
 			var retryEntries = await runPass(entries, DEFAULT_BATCH_REDUCTION, false);
 			if (conformanceOnly) {
-				var conformance = {count:retryEntries.length, maximum:retryEntries.reduce(function (max, entry) {
-					return entry.failures.reduce(function (value, failure) {return Math.max(value, failure.reduction);}, max);
-				}, 0)};
-				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, null, null, conformance);
+				var reportText = detailedConformanceReport(conformanceRecords, totalCards, DEFAULT_BATCH_REDUCTION);
 				downloadBlob(new Blob([reportText], {type:'text/plain;charset=utf-8'}), 'CSV Conformance Report.txt');
 				status.textContent = 'Conformance complete: ' + exportedImages + ' passed, ' + (totalCards - exportedImages) + ' failed. See CSV Conformance Report.txt. No images exported.';
 				return;
