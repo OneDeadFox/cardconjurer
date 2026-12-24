@@ -5857,7 +5857,8 @@ function drawCSVBackColorIndicator(context) {
 	var y = scaleY(Number(field.y)) + scaleHeight(Number(field.height)) / 2;
 	if (![x,y,radius].every(Number.isFinite) || radius <= 0) return;
 	context.save();
-	var start = -Math.PI / 2;
+	// Two-color indicators use a rising diagonal, with the first color above-left.
+	var start = colors.length === 2 ? 3 * Math.PI / 4 : -Math.PI / 2;
 	colors.forEach(function (color,i) {
 		context.beginPath();
 		if (colors.length > 1) context.moveTo(x,y);
