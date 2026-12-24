@@ -57,6 +57,7 @@
  function stockRecipe(frame,data){
   if(frame.stockThemeRecipe)return copy(frame.stockThemeRecipe);
   if(/(?:m15PT|\/pt)[WUBRGMALCV]\.png$/i.test(frame.src||''))return{kind:'pt',source:frame.src};
+  if(/^\/img\/frames\/m15\/prototype\/regular\/rules[WUBRGMALC]\.png$/i.test(frame.src||''))return{kind:'colorAsset',source:frame.src};
   const prototypeOwner=(data.frames||[]).find(owner=>(frame.designLayerId&&owner.sectionModule?.partId===frame.designLayerId)||(frame.prototypePiece?.owner&&owner.designLayerId===frame.prototypePiece.owner));
   if(prototypeOwner)return{kind:'prototype',owner:prototypeOwner.designLayerId,piece:frame.prototypePiece?.kind};
   if(frame.sectionCrown)return{kind:'crown'};

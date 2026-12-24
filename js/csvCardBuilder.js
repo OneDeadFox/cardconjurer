@@ -752,7 +752,8 @@
 					normalizeFrameValue(field.csvFieldLabel || field.name)==='takepoint');
 			});
 			if (pointFields.length === 1) {
-				pointFields[0][1].text = 'Take Point';
+				// Keep the project's keyword reminder and its formatting if present.
+				if (!/^\s*Take Point\b/i.test(String(pointFields[0][1].text || ''))) pointFields[0][1].text = 'Take Point';
 				abilityFields = Object.assign({}, fields, {ability1:String(fields.ability1).replace(/^\s*Take Point\s*(?:\r?\n|$)/i,'').trimStart()});
 			} else warnings.push('The selected template does not contain a unique Take Point ability field.');
 		}

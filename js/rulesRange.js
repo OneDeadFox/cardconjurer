@@ -106,14 +106,14 @@
 	function refreshAttachedInputs(){
 		var entry=selectedAttachment(),range=selected(),module=selectedModule();
 		var layout=range&&module?moduleLayouts(range).find(function(item){return item.module.id===module.id;}):null;
-		if(entry&&!entry.offset&&layout){
+		if(entry&&!entry.offset&&layout&&!entry.layoutOnly){
 			var bounds=elementBounds(entry);
 			if(entry.relative){entry.offset={x:entry.relative.x*layout.bounds.width*card.width,y:entry.relative.y*layout.bounds.height*card.height,width:entry.relative.width*layout.bounds.width*card.width,height:entry.relative.height*layout.bounds.height*card.height};delete entry.relative;}
 			else if(bounds)entry.offset=offsetBounds(bounds,layout.bounds);
 		}
-		['x','y','width','height'].forEach(function(axis){var input=document.querySelector('#rules-range-attached-'+axis);if(!input)return;input.disabled=!entry;input.value=entry?.offset?Math.round(entry.offset[axis]*100)/100:'';});
+		['x','y','width','height'].forEach(function(axis){var input=document.querySelector('#rules-range-attached-'+axis);if(!input)return;input.disabled=!entry||!!(entry.layoutOnly&&entry.relative);input.value=entry?.offset?Math.round(entry.offset[axis]*100)/100:'';});
 	}
-	function updateAttachedOffsets(){var entry=selectedAttachment();if(!entry)return;var before=snapshot();entry.offset=entry.offset||{x:0,y:0,width:10,height:10};['x','y','width','height'].forEach(function(axis){var input=document.querySelector('#rules-range-attached-'+axis),value=Number(input?.value);if(Number.isFinite(value))entry.offset[axis]=axis==='width'||axis==='height'?Math.max(1,value):value;});syncElements();refreshAttachedInputs();commit(before,'Edit module anchor');}
+	function updateAttachedOffsets(){var entry=selectedAttachment();if(!entry||entry.layoutOnly&&entry.relative)return;var before=snapshot();entry.offset=entry.offset||{x:0,y:0,width:10,height:10};['x','y','width','height'].forEach(function(axis){var input=document.querySelector('#rules-range-attached-'+axis),value=Number(input?.value);if(Number.isFinite(value))entry.offset[axis]=axis==='width'||axis==='height'?Math.max(1,value):value;});syncElements();refreshAttachedInputs();commit(before,'Edit module anchor');}
 	function attachedBounds(entry,container){var result={};applyOffset(result,container,entry.offset,entry.anchor);return result;}
 	function relativeBounds(bounds,container){return{x:(bounds.x-container.x)/container.width,y:(bounds.y-container.y)/container.height,width:bounds.width/container.width,height:bounds.height/container.height};}
 	function applyRelative(bounds,container,relative){bounds.x=container.x+relative.x*container.width;bounds.y=container.y+relative.y*container.height;bounds.width=relative.width*container.width;bounds.height=relative.height*container.height;}
@@ -171,7 +171,7 @@
 	function measureSingleLine(field,reduction){var content=normalizeCardTextWhitespace(field.text).replace(/\{[^{}]*\}/g,'◆');var size=Math.max(1,(Number(field.size)||.038)*card.height+(parseInt(field.fontSize||'0',10)||0)-reduction),context=measureModuleText.context||(measureModuleText.context=document.createElement('canvas').getContext('2d'));context.font=(field.fontStyle||'')+' '+size+'px '+(field.font||'mplantin');return context.measureText(content).width;}
 	function moduleMinimum(module,axis,reduction,uniformAdjustments){
 		var minimum=10;
-		module.elements.forEach(function(entry){var field=elementTarget(entry),offset=entry.offset;if(!field||!offset)return;
+		module.elements.forEach(function(entry){var field=elementTarget(entry),offset=entry.offset;if(entry.layoutOnly||!field||!offset)return;
 			var start=axis==='y'?offset.y:offset.x,extent=axis==='y'?offset.height:offset.width;
 			if(entry.kind==='text'&&axis==='y')extent=Math.max(measureModuleText(field,offset.width,reduction+(uniformAdjustments.get(field)||0)),field.oneLine?offset.height:0);
 			minimum=Math.max(minimum,start+extent+(entry.kind==='text'&&axis==='y'?Math.max(3,((Number(field.size)||.038)*card.height-reduction)*.15):0));
@@ -184,7 +184,7 @@
 	function renderedPlanSignature(range){
 		return JSON.stringify({width:card.width,height:card.height,version:card.version,title:card.text?.title?.text,
 			bounds:range.bounds,direction:range.direction,auto:range.autoSizeModules,uniform:range.uniformTextSize,limit:range.maxFontReduction,
-			modules:range.modules.map(module=>({size:module.size,sizing:module.sizing,min:module.minSize,max:module.maxSize,elements:module.elements.map(entry=>{
+			modules:range.modules.map(module=>({size:module.size,sizing:module.sizing,min:module.minSize,max:module.maxSize,preferred:module.preferredSize,elements:module.elements.map(entry=>{
 				var field=elementTarget(entry);
 				return {entry:entry,field:entry.kind==='text'&&field?Object.fromEntries(Object.entries(field).filter(([key])=>!['x','y','width','height','rangeFontReduction','rangeUniformTextSize','rangeClip','clipToBounds'].includes(key))):null};
 			})}))});
@@ -193,12 +193,12 @@
 		var adjustments=new Map(),smallest=new Map();
 		if(!range.uniformTextSize)return adjustments;
 		for(var module of range.modules)for(var entry of module.elements){
-			if(entry.kind!=='text')continue;var field=elementTarget(entry);if(!field)continue;
+			if(entry.layoutOnly||entry.kind!=='text')continue;var field=elementTarget(entry);if(!field)continue;
 			var style=(Number(field.size)||.038)+':'+(field.font||'mplantin'),modifier=parseInt(field.fontSize||'0',10)||0;
 			smallest.set(style,Math.min(smallest.has(style)?smallest.get(style):modifier,modifier));
 		}
 		for(var module of range.modules)for(var entry of module.elements){
-			if(entry.kind!=='text')continue;var field=elementTarget(entry);if(!field)continue;
+			if(entry.layoutOnly||entry.kind!=='text')continue;var field=elementTarget(entry);if(!field)continue;
 			var style=(Number(field.size)||.038)+':'+(field.font||'mplantin');
 			adjustments.set(field,(parseInt(field.fontSize||'0',10)||0)-smallest.get(style));
 		}
@@ -211,7 +211,7 @@
 			var cap=maxReduction,hasFont=false;
 			for(var entry of module.elements){
 				var field=elementTarget(entry);
-				if(entry.kind!=='text'||!field||field.hidden||!String(field.text||'').trim())continue;
+				if(entry.layoutOnly||entry.kind!=='text'||!field||field.hidden||!String(field.text||'').trim())continue;
 				hasFont=true;
 				var base=Math.round((Number(field.size)||.038)*card.height)+(parseInt(field.fontSize||'0',10)||0)-(adjustments.get(field)||0);
 				cap=Math.min(cap,Math.max(0,base-1));
@@ -223,7 +223,7 @@
 			var cached=measurements[index];if(cached.has(reduction))return cached.get(reduction);
 			var module=range.modules[index],minimum=Math.max(10,module.minSize||0,module.sizing==='fixed'?module.size:0),blocked=false;
 			for(var entry of module.elements){
-				var field=elementTarget(entry);if(!field||field.hidden)continue;
+				var field=elementTarget(entry);if(entry.layoutOnly||!field||field.hidden)continue;
 				var offset=entry.offset,relative=entry.relative;
 				if(!offset&&!relative)continue;
 				var isText=entry.kind==='text',hasText=isText&&String(field.text||'').trim(),required=0;
@@ -311,6 +311,13 @@
 				sizes=sizes.map((height,i)=>height-shrink*Math.max(0,height-floor[i])/capacity);
 			}
 		}else if(delta>.01){
+			// A preferred height is restored whenever the other modules fit.
+			// It is not a minimum, so long rules can reclaim that space first.
+			for(var i=0;i<modules.length&&delta>.01;i++){
+				if(!Number.isFinite(modules[i].preferredSize))continue;
+				var extra=Math.max(0,Math.min(delta,ceil[i]-sizes[i],modules[i].preferredSize-sizes[i]));
+				sizes[i]+=extra;delta-=extra;
+			}
 			var available=modules.map((module,i)=>i).filter(i=>modules[i].sizing==='flex'&&sizes[i]<ceil[i]);
 			while(delta>.01&&available.length){
 				var weight=available.reduce((sum,i)=>sum+modules[i].size,0),allocated=0;
@@ -328,7 +335,7 @@
 		range=normalizeRange(range||{},0);
 		if(range.kind==='rules-section'){var attached=window.FrameSectionTools?.sectionLayouts(range);if(attached)return attached;}
 		var vertical=range.direction!=='horizontal',axis=vertical?'y':'x',axisPixels=(vertical?range.bounds.height*card.height:range.bounds.width*card.width),fixed=range.modules.reduce(function(sum,module){return sum+(module.sizing==='fixed'?module.size:0);},0),flexWeight=range.modules.reduce(function(sum,module){return sum+(module.sizing==='flex'?module.size:0);},0),overflow=fixed>axisPixels,fixedScale=overflow&&fixed?axisPixels/fixed:1,remaining=Math.max(0,axisPixels-fixed),cursor=0,reductions=range.modules.map(function(){return 0;}),minimums=[],uniformAdjustments=new Map(),smallestByStyle=new Map();
-		if(range.uniformTextSize){range.modules.forEach(function(module){module.elements.forEach(function(entry){if(entry.kind!=='text')return;var field=elementTarget(entry);if(!field)return;var style=(Number(field.size)||.038)+':'+(field.font||'mplantin'),modifier=parseInt(field.fontSize||'0',10)||0;smallestByStyle.set(style,Math.min(smallestByStyle.has(style)?smallestByStyle.get(style):modifier,modifier));});});range.modules.forEach(function(module){module.elements.forEach(function(entry){if(entry.kind!=='text')return;var field=elementTarget(entry);if(!field)return;var style=(Number(field.size)||.038)+':'+(field.font||'mplantin');uniformAdjustments.set(field,(parseInt(field.fontSize||'0',10)||0)-smallestByStyle.get(style));});});}
+		if(range.uniformTextSize){range.modules.forEach(function(module){module.elements.forEach(function(entry){if(entry.layoutOnly||entry.kind!=='text')return;var field=elementTarget(entry);if(!field)return;var style=(Number(field.size)||.038)+':'+(field.font||'mplantin'),modifier=parseInt(field.fontSize||'0',10)||0;smallestByStyle.set(style,Math.min(smallestByStyle.has(style)?smallestByStyle.get(style):modifier,modifier));});});range.modules.forEach(function(module){module.elements.forEach(function(entry){if(entry.layoutOnly||entry.kind!=='text')return;var field=elementTarget(entry);if(!field)return;var style=(Number(field.size)||.038)+':'+(field.font||'mplantin');uniformAdjustments.set(field,(parseInt(field.fontSize||'0',10)||0)-smallestByStyle.get(style));});});}
 		var measured=range.autoSizeModules&&vertical?renderedModulePlans.get(range):null;
 		var exactPlan=measured&&measured.signature===renderedPlanSignature(range)?measured.plan:null;
 		if(exactPlan){reductions=exactPlan.reductions.slice();minimums=exactPlan.minimums.slice();}
@@ -340,13 +347,13 @@
 			if(range.uniformTextSize){while(tooLarge()&&reductions[0]<maxReduction){reductions=reductions.map(function(n){return n+1;});minimums=needs();}}
 			else {for(var pass=0;pass<maxReduction*range.modules.length&&tooLarge();pass++){var largest=minimums.reduce(function(best,value,i){return reductions[i]<maxReduction&&value>minimums[best]||reductions[best]>=maxReduction&&reductions[i]<maxReduction?i:best;},0);if(reductions[largest]>=maxReduction)break;reductions[largest]++;minimums=needs();}}
 		}
-		range.modules.forEach(function(module,i){module.elements.forEach(function(entry){if(entry.kind==='text'){var field=elementTarget(entry);if(field&&range.kind!=='rules-section'){field.rangeFontReduction=reductions[i]+(uniformAdjustments.get(field)||0);field.rangeUniformTextSize=range.uniformTextSize;}}});});
+		range.modules.forEach(function(module,i){module.elements.forEach(function(entry){if(entry.kind==='text'){var field=elementTarget(entry);if(field&&range.kind!=='rules-section'){field.rangeFontReduction=entry.layoutOnly?0:reductions[i]+(uniformAdjustments.get(field)||0);field.rangeUniformTextSize=!entry.layoutOnly&&range.uniformTextSize;}}});});
 		var minimumTotal=minimums.reduce(function(a,b){return a+b;},0),surplus=Math.max(0,axisPixels-minimumTotal),lastFlex=range.modules.map(function(module,i){return module.sizing==='flex'?i:-1;}).filter(function(i){return i>=0;}).pop();
 		var allocations=range.modules.map(function(module,i){var pixels;
 			if(range.autoSizeModules&&vertical){pixels=minimums[i]||10;if(i===lastFlex||lastFlex===undefined&&i===range.modules.length-1)pixels+=surplus;}
 			else pixels=module.sizing==='fixed'?module.size*fixedScale:(flexWeight?remaining*module.size/flexWeight:0);
 			return Math.max(module.minSize||0,Math.min(Number.isFinite(module.maxSize)?module.maxSize:Infinity,pixels));});
-		if(exactPlan)allocations=allocateRenderedHeights(range.modules,minimums,axisPixels);
+		if(exactPlan||(range.autoSizeModules&&vertical&&range.modules.some(module=>Number.isFinite(module.preferredSize))))allocations=allocateRenderedHeights(range.modules,minimums,axisPixels);
 		else if(range.modules.some(function(module){return module.minSize>0||Number.isFinite(module.maxSize);})){var delta=axisPixels-allocations.reduce(function(a,b){return a+b;},0);var eligible=range.modules.map(function(module,i){return i;}).sort(function(a,b){return (range.modules[b].sizing==='flex')-(range.modules[a].sizing==='flex');});eligible.forEach(function(i){var module=range.modules[i],change=delta>0?Math.min(delta,(Number.isFinite(module.maxSize)?module.maxSize:Infinity)-allocations[i]):Math.max(delta,(module.minSize||0)-allocations[i]);allocations[i]+=change;delta-=change;});}
 		var tooSmall=minimums.some(function(value,i){return value>allocations[i]+.01;});range.fitOverflow=!!(exactPlan&&!exactPlan.fits)||tooSmall||allocations.reduce(function(a,b){return a+b;},0)>axisPixels+.01;
 		return range.modules.map(function(module,i){var pixels=allocations[i],fraction=axisPixels>0?pixels/axisPixels:0,bounds={x:range.bounds.x,y:range.bounds.y,width:range.bounds.width,height:range.bounds.height};if(vertical){bounds.y+=range.bounds.height*cursor;bounds.height=range.bounds.height*fraction;}else{bounds.x+=range.bounds.width*cursor;bounds.width=range.bounds.width*fraction;}cursor+=fraction;return{module:module,bounds:bounds,pixels:pixels,overflow:overflow||range.fitOverflow};});
