@@ -732,6 +732,22 @@
 		}
 	}
 
+	// Take Point is a Prototype-derived layout; 'rules2' is its main rules box.
+	function takePointTextFields(cardData, fields) {
+		var entries = Object.entries(cardData.text || {});
+		var prototypes = entries.filter(function (entry) {
+			var field=entry[1];
+			return !field.hidden && (entry[0]==='prototype' || field.sectionField==='prototype' ||
+				normalizeFrameValue(field.csvFieldLabel || field.name)==='takepoint');
+		});
+		var named = /^takepoint(?:template)?(?:responsive)?$/i.test(normalizeFrameValue(fields.template));
+		var keyword = prototypes.some(function (entry) {return /^\s*Take Point\b/i.test(String(entry[1].text || ''));});
+		if (!named && !keyword) return null;
+		var mainRulesKey = cardData.text?.rules && !cardData.text.rules.hidden ? 'rules' :
+			cardData.text?.rules2 && !cardData.text.rules2.hidden ? 'rules2' : '';
+		return {prototypeKey:prototypes.length===1 ? prototypes[0][0] : '',rulesKey:mainRulesKey};
+	}
+
 	function applyCoreFields(cardData, mapped, warnings) {
 		var fields = mapped.fields;
 
@@ -744,30 +760,17 @@
 		if (isMapped(fields, ['typeLine', 'supertype1', 'supertype2', 'supertype3', 'cardType1', 'cardType2', 'cardType3', 'subtype1', 'subtype2', 'subtype3'])) {
 			setTextbox(cardData, 'type', assembleTypeLine(fields), warnings);
 		}
-		// A Take Point project can use the attached Prototype section as the
-		// keyword lane. Move the standalone keyword there, leaving the real
-		// rules in the regular rules box; do not change the source CSV.
-		var abilityFields = fields;
-		var takePointLayout = /^takepoint(?:template)?(?:responsive)?$/i.test(normalizeFrameValue(fields.template)) ||
-			Object.entries(cardData.text || {}).some(function (entry) {return entry[0]==='prototype' && /^\s*Take Point\b/i.test(String(entry[1].text || ''));});
-		if (takePointLayout && /^\s*Take Point\s*(?:\r?\n|$)/i.test(String(fields.ability1 || ''))) {
-			var pointFields = Object.entries(cardData.text || {}).filter(function (entry) {
-				var field=entry[1];
-				return !field.hidden && (entry[0]==='prototype' || field.sectionField==='prototype' ||
-					normalizeFrameValue(field.csvFieldLabel || field.name)==='takepoint');
-			});
-			if (pointFields.length === 1) {
-				// Keep the project's keyword reminder and its formatting if present.
-				if (!/^\s*Take Point\b/i.test(String(pointFields[0][1].text || ''))) pointFields[0][1].text = 'Take Point';
-				abilityFields = Object.assign({}, fields, {ability1:String(fields.ability1).replace(/^\s*Take Point\s*(?:\r?\n|$)/i,'').trimStart()});
-			} else warnings.push('The selected template does not contain a unique Take Point ability field.');
-		}
+		var takePointLayout = takePointTextFields(cardData,fields);
 		if (takePointLayout) {
-			// Prototype layouts use 'rules2' for their ordinary rules, not an alternate face.
-			var mainRulesKey = cardData.text?.rules && !cardData.text.rules.hidden ? 'rules' : 'rules2';
-			if (isMapped(abilityFields,['ability1','ability2','ability3','ability4','flavorText']))
-				setTextbox(cardData,mainRulesKey,assembleRules(abilityFields,false),warnings);
-		} else applyAbilityFields(cardData, abilityFields, warnings);
+			// Ability and Ability 2 are independent textboxes; Ability 3 is
+			// reserved exclusively for the optional short reminder fallback.
+			if (!takePointLayout.prototypeKey) warnings.push('The selected template does not contain a unique Take Point ability field.');
+			else if (hasOwn(fields,'ability1')) setTextbox(cardData,takePointLayout.prototypeKey,fields.ability1,warnings);
+			if (!takePointLayout.rulesKey) warnings.push('The selected template does not contain a Take Point main rules field.');
+			else if (isMapped(fields,['ability2','flavorText'])) {
+				setTextbox(cardData,takePointLayout.rulesKey,assembleRules({ability1:fields.ability2,flavorText:fields.flavorText},false),warnings);
+			}
+		} else applyAbilityFields(cardData, fields, warnings);
 		if (isMapped(fields, ['power', 'toughness'])) {
 			setTextbox(cardData, 'pt', assemblePowerToughness(fields, false), warnings);
 		}
@@ -2059,6 +2062,7 @@
 
 	var DEFAULT_BATCH_REDUCTION = 27;
 	var FLAVOR_REMOVAL_REDUCTION = DEFAULT_BATCH_REDUCTION;
+	var TAKE_POINT_SHORT_REDUCTION = DEFAULT_BATCH_REDUCTION;
 
 	function removeOverLimitFlavor(textFields, fits) {
 		var removed = [];
@@ -2081,6 +2085,36 @@
 			removed.push({field:fit.label || fit.key, key:fit.key, reduction:fit.reduction});
 		});
 		return removed;
+	}
+
+	// Evaluate the actual post-layout fit of both responsive Take Point fields.
+	// The source CSV and template are never changed, and the fallback is fixed
+	// at the standard production threshold, including on a higher-limit retry.
+	function takePointShortFallback(cardData, fields, fits) {
+		var layout = takePointTextFields(cardData,fields);
+		if (!layout || !layout.prototypeKey || !layout.rulesKey) return null;
+		var bodyFits = (fits || []).filter(function (fit) {
+			return fit && [layout.prototypeKey,layout.rulesKey].includes(fit.key);
+		});
+		var triggered = bodyFits.filter(function (fit) {return fit.failed || fit.reduction > TAKE_POINT_SHORT_REDUCTION;});
+		if (!triggered.length) return {version:'full',changed:false};
+		var shortText = normalizeCardTextWhitespace(fields.ability3 || '');
+		var prototype = cardData.text[layout.prototypeKey];
+		if (!shortText.trim() || shortText === normalizeCardTextWhitespace(prototype.text || '')) {
+			return {version:'full',changed:false,missingShort:true};
+		}
+		prototype.text = shortText;
+		return {version:'short',changed:true,triggered:triggered.map(function (fit) {
+			return {key:fit.key,label:fit.label||fit.key,reduction:fit.reduction,failed:!!fit.failed};
+		}),keys:[layout.prototypeKey,layout.rulesKey]};
+	}
+	async function redrawBatchText() {
+		await drawText();
+		var selectedKey = Object.keys(card.text)[selectedTextIndex] || Object.keys(card.text)[0];
+		if (selectedKey) setInputValue('#text-editor', card.text[selectedKey].text || '');
+		await new Promise(function (resolve) {
+			requestAnimationFrame(function () {requestAnimationFrame(resolve);});
+		});
 	}
 
 	async function prepareBatchCard(job, face, audit) {
@@ -2108,16 +2142,17 @@
 		// Work on the fully mapped live text, not the CSV or the saved project.
 		// This also handles alternate faces and numbered rules boxes.
 		if (audit) audit.beforeFits = snapshotConformanceFits();
+		var takePoint = takePointShortFallback(card,renderResult.fields,window.CardTextFitResults);
+		if (takePoint?.changed) await redrawBatchText();
 		var removedFlavor = removeOverLimitFlavor(card.text, window.CardTextFitResults);
-		if (removedFlavor.length) {
-			await drawText();
-			var selectedKey = Object.keys(card.text)[selectedTextIndex] || Object.keys(card.text)[0];
-			if (selectedKey) setInputValue('#text-editor', card.text[selectedKey].text || '');
-			await new Promise(function (resolve) {
-				requestAnimationFrame(function () {
-					requestAnimationFrame(resolve);
-				});
-			});
+		if (removedFlavor.length) await redrawBatchText();
+		if (takePoint?.changed) {
+			var finalFits = (window.CardTextFitResults || []).filter(function (fit) {return takePoint.keys.includes(fit.key);});
+			renderResult.warnings.push('Take Point: Ability 3 (short reminder) replaced Ability after ' +
+				takePoint.triggered.map(function (fit) {return fit.label + ' needed −' + fit.reduction + ' px' + (fit.failed ? ' (overflow)' : '');}).join('; ') +
+				'. Final fit: ' + finalFits.map(function (fit) {return (fit.label||fit.key) + ' −' + fit.reduction + ' px' + (fit.failed ? ' (overflow)' : '');}).join('; ') + '.');
+		} else if (takePoint?.missingShort) {
+			renderResult.warnings.push('Take Point: full reminder exceeded fit limit, but Ability 3 was blank or identical; full reminder retained.');
 		}
 		if (typeof drawCard === 'function') {
 			drawCard();
@@ -2125,6 +2160,7 @@
 		if (audit) {
 			audit.afterFits = snapshotConformanceFits();
 			audit.removedFlavor = removedFlavor;
+			audit.takePointVersion = takePoint?.version || null;
 		}
 		return {removedFlavor:removedFlavor, warnings:renderResult.warnings.filter(function (warning) {
 			return !originalFitWarnings.includes(warning);
@@ -2262,7 +2298,7 @@
 		}
 		return {identity:entry.identity, template:template, checks:checks, fits:fits, beforeFits:audit.beforeFits || [],
 			printSize:audit.afterFits ? conformancePrintSize(fits,checks) : {status:'unknown',reason:'Final layout not measured.'},
-			removedFlavor:audit.removedFlavor || [], failures:failures, warnings:warnings,
+			removedFlavor:audit.removedFlavor || [], takePointVersion:audit.takePointVersion || null, failures:failures, warnings:warnings,
 			passed:checks.every(function (check) {return check.state === 'PASS';}),
 			retryable:checks.every(function (check) {return check.state === 'PASS' || check.area === 'Text fit';}) &&
 				isRetryableTextFailure(failures) && !checks.some(function (check) {return /unmeasured fields/.test(check.detail);})};
@@ -2316,6 +2352,8 @@
 			'Passed: ' + (totalCards - failed.length), 'Failed: ' + failed.length,
 			'CSV rows with failed faces: ' + new Set(failed.map(function (record) {return record.identity.row;})).size,
 			'Faces with flavor removed: ' + records.filter(function (record) {return record.removedFlavor.length;}).length,
+			'Take Point faces using full reminder: ' + records.filter(function (record) {return record.takePointVersion === 'full';}).length,
+			'Take Point faces using short reminder (Ability 3): ' + records.filter(function (record) {return record.takePointVersion === 'short';}).length,
 			'Production reduction limit: −' + limit + ' px; flavor removed when reduction reaches or exceeds ' + FLAVOR_REMOVAL_REDUCTION + ' px',
 			'Font-size-only retry candidates: ' + retryable.length,
 			'Largest required retry reduction: ' + (retryable.length ? '−' + largest + ' px' : 'None'),
@@ -2346,6 +2384,7 @@
 		lines.push('', 'ALL FACES — DETAILED CHECKS', '---------------------------');
 		records.slice().sort(function (a,b) {return a.identity.row-b.identity.row || (a.identity.faceKey === 'front' ? -1 : b.identity.faceKey === 'front' ? 1 : 0);}).forEach(function (record) {
 			lines.push('', (record.passed ? '[PASS] ' : '[FAIL] ') + heading(record), '  Template: ' + record.template);
+			if (record.takePointVersion) lines.push('  Take Point reminder: ' + (record.takePointVersion === 'short' ? 'Short (Ability 3)' : 'Full (Ability)'));
 			var print = record.printSize || {status:'unknown',reason:'Final layout not measured.'};
 			lines.push('  Minimum printed body text: ' + (print.status === 'measured' ? print.minPt.toFixed(3) + ' pt' : print.status === 'no-body' ? 'No body text' : 'Unknown — ' + (print.reason || 'not measured')));
 			record.checks.forEach(function (check) {lines.push('  [' + check.state + '] ' + check.area + ': ' + check.detail);});

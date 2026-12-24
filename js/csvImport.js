@@ -178,6 +178,7 @@
 		ability1: 'field:ability1',
 		ability2: 'field:ability2',
 		ability3: 'field:ability3',
+		ability3stage1: 'field:ability3',
 		ability4: 'field:ability4',
 		ability5: 'field:ability5',
 		ability6: 'field:ability6',
