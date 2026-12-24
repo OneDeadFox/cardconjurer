@@ -5842,38 +5842,6 @@ initializeLayoutHighlightInteractions();
 initializeDesignUndoInteractions();
 
 //DRAWING THE CARD (putting it all together)
-// Render the color indicator independently of the set symbol so exporting,
-// previewing, and hiding rarity use identical geometry.
-function drawCSVBackColorIndicator(context) {
-	var indicator = card.csvBackColorIndicator;
-	if (!card.csvTransformBack || !indicator?.colors?.length) return;
-	var field = card.text?.[indicator.typeKey];
-	if (!field || field.hidden) return;
-	var palette = {W:'#f6f0d5', U:'#168dc2', B:'#332c30', R:'#d84932', G:'#3d9255'};
-	var colors = indicator.colors.filter(function (color) {return palette[color];});
-	if (!colors.length) return;
-	var radius = scaleHeight(indicator.diameter) / 2;
-	var x = scaleX(Number(field.x)) - scaleHeight(indicator.gap) - radius;
-	var y = scaleY(Number(field.y)) + scaleHeight(Number(field.height)) / 2;
-	if (![x,y,radius].every(Number.isFinite) || radius <= 0) return;
-	context.save();
-	// Two-color indicators use a rising diagonal, with the first color above-left.
-	var start = colors.length === 2 ? 3 * Math.PI / 4 : -Math.PI / 2;
-	colors.forEach(function (color,i) {
-		context.beginPath();
-		if (colors.length > 1) context.moveTo(x,y);
-		context.arc(x,y,radius,start+i*2*Math.PI/colors.length,start+(i+1)*2*Math.PI/colors.length);
-		context.closePath();
-		context.fillStyle = palette[color];
-		context.fill();
-	});
-	context.beginPath();
-	context.arc(x,y,radius,0,2*Math.PI);
-	context.strokeStyle = '#181818';
-	context.lineWidth = Math.max(1, radius*.10);
-	context.stroke();
-	context.restore();
-}
 function drawCard(backgroundOnly=false) {
 	backgroundOnly=backgroundOnly===true;
 	window.BossFrameTools?.refresh();
@@ -5940,7 +5908,6 @@ function drawCard(backgroundOnly=false) {
 	if(backgroundOnly)return;
 	if(rulesColorChanged)drawTextBuffer();
 	cardContext.drawImage(textCanvas, 0, 0, cardCanvas.width, cardCanvas.height);
-	drawCSVBackColorIndicator(cardContext);
 	// set symbol
 	if (card.setSymbolBounds) {
 		drawSetSymbol(cardContext, setSymbol, card.setSymbolBounds); 

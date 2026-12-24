@@ -42,6 +42,10 @@
 		regular: 'M15Regular-1',
 		regularlands: 'M15Regular-1',
 		modalregular: 'M15Regular-1',
+		transform: 'M15Regular-1',
+		transformregular: 'M15Regular-1',
+		transformregularfront: 'M15Regular-1',
+		transformregularback: 'M15Regular-1',
 		m15regular: 'M15Regular-1',
 		m15regular1: 'M15Regular-1',
 		m15accurate: 'M15RegularNew',
@@ -516,7 +520,7 @@
 			}
 		});
 
-		var resolvedFrameType = modal ? (front ? 'Modal Regular Front' : 'Modal Regular Back') : front ? 'M15 Transform Front' : 'M15 Transform Back';
+		var resolvedFrameType = modal ? (front ? 'Modal Regular Front' : 'Modal Regular Back') : front ? 'Transform Regular Front' : 'Transform Regular Back';
 		result.card.csvImport.resolvedFrameType = resolvedFrameType;
 		result.card.csvImport.frameColors = parseFrameColors(result.fields.color,
 			result.fields.colorIdentity, (card.text.mana && card.text.mana.text) || '');
@@ -744,8 +748,9 @@
 		// keyword lane. Move the standalone keyword there, leaving the real
 		// rules in the regular rules box; do not change the source CSV.
 		var abilityFields = fields;
-		if (/^takepoint(?:template)?$/i.test(normalizeFrameValue(fields.template)) &&
-			/^\s*Take Point\s*(?:\r?\n|$)/i.test(String(fields.ability1 || ''))) {
+		var takePointLayout = /^takepoint(?:template)?(?:responsive)?$/i.test(normalizeFrameValue(fields.template)) ||
+			Object.entries(cardData.text || {}).some(function (entry) {return entry[0]==='prototype' && /^\s*Take Point\b/i.test(String(entry[1].text || ''));});
+		if (takePointLayout && /^\s*Take Point\s*(?:\r?\n|$)/i.test(String(fields.ability1 || ''))) {
 			var pointFields = Object.entries(cardData.text || {}).filter(function (entry) {
 				var field=entry[1];
 				return !field.hidden && (entry[0]==='prototype' || field.sectionField==='prototype' ||
@@ -757,7 +762,12 @@
 				abilityFields = Object.assign({}, fields, {ability1:String(fields.ability1).replace(/^\s*Take Point\s*(?:\r?\n|$)/i,'').trimStart()});
 			} else warnings.push('The selected template does not contain a unique Take Point ability field.');
 		}
-		applyAbilityFields(cardData, abilityFields, warnings);
+		if (takePointLayout) {
+			// Prototype layouts use 'rules2' for their ordinary rules, not an alternate face.
+			var mainRulesKey = cardData.text?.rules && !cardData.text.rules.hidden ? 'rules' : 'rules2';
+			if (isMapped(abilityFields,['ability1','ability2','ability3','ability4','flavorText']))
+				setTextbox(cardData,mainRulesKey,assembleRules(abilityFields,false),warnings);
+		} else applyAbilityFields(cardData, abilityFields, warnings);
 		if (isMapped(fields, ['power', 'toughness'])) {
 			setTextbox(cardData, 'pt', assemblePowerToughness(fields, false), warnings);
 		}
@@ -777,7 +787,7 @@
 		if (hasOwn(fields, 'altTypeLine')) {
 			setTextbox(cardData, 'type2', fields.altTypeLine, warnings);
 		}
-		if (isMapped(fields, ['altAbility1', 'altAbility2', 'altAbility3', 'altAbility4', 'altFlavorText'])) {
+		if (!takePointLayout && isMapped(fields, ['altAbility1', 'altAbility2', 'altAbility3', 'altAbility4', 'altFlavorText'])) {
 			setTextbox(cardData, 'rules2', assembleRules(fields, true), warnings);
 		}
 		if (isMapped(fields, ['altPower', 'altToughness'])) {
@@ -841,7 +851,7 @@
 		var name = String(fields.template || '').trim();
 		var stock = CSVImporter.stockTemplate(name);
 		if (stock) {
-			if (stock.face === 'back') throw Error('Modal Regular Back belongs in Alt Template.');
+			if (stock.face === 'back') throw Error('A back-only frame belongs in Alt Template.');
 			if (String((fields.frameType || '') + (fields.frameVariant || '')).trim()) throw Error('Template cannot be combined with Frame Type/Variant.');
 			fields.frameType = stock.frameType;
 			fields.frameVariant = stock.frameVariant || '';
@@ -855,8 +865,9 @@
 	function alternateFaceFields(fields) {
 		var alternate = Object.assign({}, fields);
 		alternate.name = fields.altName || fields.name || '';
-		alternate.color = fields.altColor || fields.color || '';
-		alternate.colorIdentity = fields.altColorIdentity || fields.colorIdentity || '';
+		alternate.color = fields.altColor || (hasOwn(fields,'altColorIdentity') ? '' : fields.color) || '';
+		// A mapped alternate identity is face-specific, including explicit colorlessness.
+		alternate.colorIdentity = fields.altColorIdentity || (fields.altColor ? '' : hasOwn(fields,'altColorIdentity') ? '' : fields.colorIdentity) || '';
 		alternate.manaCost = fields.altManaCost || '';
 		var altTypes={};for(const key of ['supertype1','supertype2','supertype3','cardType1','cardType2','cardType3','subtype1','subtype2','subtype3']){var altKey='alt'+key[0].toUpperCase()+key.slice(1);if(hasOwn(fields,altKey))altTypes[key]=fields[altKey];delete alternate[key];}
 		alternate.typeLine=hasOwn(fields,'altTypeLine')?fields.altTypeLine:Object.keys(altTypes).length?assembleTypeLine(altTypes):fields.typeLine||'';
@@ -864,7 +875,7 @@
 		if (fields.altTemplate) {
 			var stock = CSVImporter.stockTemplate(fields.altTemplate);
 			if (stock) {
-				if (stock.face === 'front') throw Error('Modal Regular Front belongs in Template.');
+				if (stock.face === 'front') throw Error('A front-only frame belongs in Template.');
 				alternate.template = '';
 				alternate.frameType = stock.frameType;
 				alternate.frameVariant = stock.frameVariant || '';
@@ -912,7 +923,8 @@
 		resolvePrimaryTemplate(mapped.fields);
 		// The production spreadsheet uses Ability 2 for an ordinary modal DFC's back rules,
 		// while custom Stage and Embark layouts retain their numbered ability fields.
-		if (parseBoolean(mapped.fields.transform) && requestedFramePack(mapped.fields,'modalregular') &&
+		if (parseBoolean(mapped.fields.transform) && (requestedFramePack(mapped.fields,'modalregular') ||
+			['transform','transformregular','transformregularfront'].some(function (key) {return requestedFramePack(mapped.fields,key);})) &&
 			!String(mapped.fields.altAbility1 || '').trim() && String(mapped.fields.ability2 || '').trim()) {
 			mapped.fields.altAbility1 = mapped.fields.ability2;
 			delete mapped.fields.ability2;
@@ -1795,19 +1807,45 @@
 		}
 	}
 
-	// Reserve a fixed, card-height-relative indicator diameter and gap from the
-	// left edge of the final type field, including custom Boss layouts.
-	function applyCSVBackColorIndicator(result) {
+	// Build the same textured base and masked colors that the Color Identity Pips
+	// pack uses. Full-canvas SVG layers are placed relative to the original type
+	// field, with the stock Transform layout's recommended 88 px text inset.
+	function csvColorPipFrames(colors, field, width, height) {
+		var directory = '/img/frames/m15/ciPips/';
+		// Maintain the original 1500:2100 artwork aspect ratio on any card.
+		var horizontalScale = height * (1500/2100) / width;
+		var centerX = Number(field.x) + (0.1 - 0.0854)*horizontalScale;
+		var centerY = Number(field.y) + Number(field.height)/2 + (1242/2100 - (0.5664+0.0543/2));
+		var artBounds = {x:centerX-0.1*horizontalScale,y:centerY-1242/2100,width:horizontalScale,height:1};
+		var baseBounds = {x:artBounds.x+0.0767*horizontalScale,y:artBounds.y+0.5748,width:0.0467*horizontalScale,height:0.0334};
+		var base = {name:'Color Identity Pip Base',src:directory+'base.png',bounds:baseBounds,masks:[],csvColorPip:true};
+		var masks = colors.length === 2 ? ['firstHalf','secondHalf'] : colors.length === 3 ?
+			['thirdThirdRotated','firstThirdRotated','secondThirdRotated'] : colors.length > 3 ?
+			colors.map(function (_,i) {return 'sector'+colors.length+'-'+(i+1);}) : [];
+		var labels={W:'White',U:'Blue',B:'Black',R:'Red',G:'Green'};
+		return {shift:(88/2010)*horizontalScale,frames:[base].concat(colors.map(function (color,i) {
+			return {name:labels[color]+' Pip',src:directory+color.toLowerCase()+'.svg',bounds:Object.assign({},artBounds),
+				ogBounds:{x:0,y:0,width:1,height:1},maskCanvasBounds:{x:0,y:0,width:1,height:1},
+				masks:masks.length ? [{name:masks[i].replace('Rotated','').replace(/([a-z])([A-Z])/g,'$1 $2'),src:directory+masks[i]+'.svg',noThumb:true}] : [],csvColorPip:true};
+		}))};
+	}
+	async function applyCSVBackColorIndicator(result) {
 		card.csvTransformBack = result.transformFace === 'back';
 		delete card.csvBackColorIndicator;
 		if (result.transformFace !== 'back') return;
-		// A face with its own mana cost already communicates its color.
+		// Replace any existing stock pip layers on this render copy, not on the saved project.
+		for (var i=card.frames.length-1;i>=0;i--) {
+			if (card.frames[i].csvColorPip || /\/img\/frames\/m15\/ciPips\//i.test(card.frames[i].src || '')) {
+				document.querySelector('#frame-list')?.children[i]?.remove();
+				card.frames.splice(i,1);
+			}
+		}
 		if (String(result.fields.manaCost || '').trim()) {
 			result.colorIndicatorStatus = 'Not needed — back face has a mana cost';
 			return;
 		}
+		// Preserve the order explicitly specified in the alternate color identity.
 		var colors = parseFrameColors(result.fields.color, result.fields.colorIdentity, '');
-		colors = ['W','U','B','R','G'].filter(function (color) {return colors.includes(color);});
 		if (!colors.length) {
 			result.colorIndicatorStatus = 'Not needed — colorless back face';
 			return;
@@ -1818,25 +1856,34 @@
 				(typeof cardTextSemanticRole === 'function' && cardTextSemanticRole(field, entry[0]) === 'type'));
 		});
 		var field = typeEntry && typeEntry[1];
-		// Omit a pip only when colorless or a mana cost supplies the color;
-		// otherwise a missing or unusable type-line box is a layout error.
-		if (!field || ![field.x,field.y,field.width,field.height].every(function (value) {return Number.isFinite(Number(value));}) ||
-			Number(field.height) <= 0 || Number(field.rotation || 0) !== 0) {
+		if (!field || ![field.x,field.y,field.width,field.height,card.width,card.height].every(function (value) {return Number.isFinite(Number(value));}) ||
+			Number(field.height) <= 0 || Number(card.width) <= 0 || Number(card.height) <= 0 || Number(field.rotation || 0) !== 0) {
 			result.colorIndicatorProblem = 'Colored transform back has no usable horizontal type-line field for its color indicator.';
 			return;
 		}
-		var diameter = .019, gap = .0045;
-		var shift = (diameter + gap) * card.height / card.width;
-		if (Number(field.width) <= shift) {
+		var pip = csvColorPipFrames(colors,field,card.width,card.height);
+		if (Number(field.width) <= pip.shift) {
 			result.colorIndicatorProblem = 'Type-line field is too narrow to reserve the color indicator.';
 			return;
 		}
-		field.x = Number(field.x) + shift;
-		field.width = Number(field.width) - shift;
-		// The renderer derives the fixed circle position from the shifted type
-		// field. This follows the actual type-line location in a custom template.
-		card.csvBackColorIndicator = {typeKey:typeEntry[0], colors:colors, diameter:diameter, gap:gap};
-		result.colorIndicatorStatus = 'Applied — ' + colors.join('');
+		try {
+			await waitForFrameImages(async function () {
+				for (var layer of pip.frames) {
+					card.frames.unshift(layer);
+					await addFrame([],layer);
+				}
+			});
+			for (var layer of pip.frames) {
+				await waitForImage(layer.image,layer.name);
+				for (var mask of layer.masks) await waitForImage(mask.image,layer.name+' / '+mask.name);
+			}
+		} catch(error) {
+			result.colorIndicatorProblem = 'Color Identity Pips could not be loaded: '+(error.message || error);
+			return;
+		}
+		field.x = Number(field.x) + pip.shift;
+		field.width = Number(field.width) - pip.shift;
+		result.colorIndicatorStatus = 'Applied — '+colors.join('')+' (Color Identity Pips with bevel base)';
 	}
 
 	async function applyPreviewToCurrentCard(result, audit) {
@@ -1922,7 +1969,7 @@
 		restoreRegisteredFeatureDefaults(result);
 		await applyMappedSetSymbol(result);
 		applyMappedFeatures(result);
-		applyCSVBackColorIndicator(result);
+		await applyCSVBackColorIndicator(result);
 		validateFinalCSVSetSymbol(result);
 
 		if (typeof bottomInfoEdited === 'function') {

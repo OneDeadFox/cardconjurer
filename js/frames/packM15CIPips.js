@@ -1,5 +1,5 @@
 //Create objects for common properties across available frames
-var masks = [{src:'/img/frames/m15/ciPips/firstHalf.svg', name:'First Half'}, {src:'/img/frames/m15/ciPips/secondHalf.svg', name:'Second Half'}, {src:'/img/frames/m15/ciPips/firstThird.svg', name:'First Third'}, {src:'/img/frames/m15/ciPips/secondThird.svg', name:'Second Third'}, {src:'/img/frames/m15/ciPips/thirdThird.svg', name:'Third Third'}];
+var masks = [{src:'/img/frames/m15/ciPips/firstHalf.svg', name:'First Half'}, {src:'/img/frames/m15/ciPips/secondHalf.svg', name:'Second Half'}, {src:'/img/frames/m15/ciPips/firstThirdRotated.svg', name:'First Third'}, {src:'/img/frames/m15/ciPips/secondThirdRotated.svg', name:'Second Third'}, {src:'/img/frames/m15/ciPips/thirdThirdRotated.svg', name:'Third Third'}];
 //defines available frames
 availableFrames = [
 	{name:'White Pip', src:'/img/frames/m15/ciPips/w.svg', masks:masks, complementary:5},

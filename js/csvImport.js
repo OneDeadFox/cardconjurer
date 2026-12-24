@@ -454,7 +454,11 @@
 			regularlandbasic: {frameType:'Regular Lands',frameVariant:'Basic'},
 			modalregular: {frameType:'Modal Regular'},
 			modalregularfront: {frameType:'Modal Regular',face:'front'},
-			modalregularback: {frameType:'Modal Regular',face:'back'}
+			modalregularback: {frameType:'Modal Regular',face:'back'},
+			transform: {frameType:'Transform Regular'},
+			transformregular: {frameType:'Transform Regular'},
+			transformregularfront: {frameType:'Transform Regular',face:'front'},
+			transformregularback: {frameType:'Transform Regular',face:'back'}
 		};
 		return Object.prototype.hasOwnProperty.call(aliases,key) ? aliases[key] : null;
 	}
@@ -821,6 +825,7 @@
 			}
 			var stock = stockTemplate(templateName);
 			if (stock && stock.face === 'back') errors.push('Row '+(index+2)+' uses a back-only template on the front face.');
+			if (stock?.frameType === 'Transform Regular' && transform !== true) errors.push('Row '+(index+2)+' requires Transform = TRUE to use a Transform Regular template.');
 			if (templateName && !stock && !savedTemplateName(templateName)) {
 				errors.push('Row ' + (index + 2) + ' names an unknown saved frame project: "' + templateName + '". Load or save it in Frame Designer first.');
 			}
