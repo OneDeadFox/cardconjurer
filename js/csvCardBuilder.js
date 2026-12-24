@@ -2084,11 +2084,47 @@
 		})};
 	}
 
+	// Estimate nominal printed font size at standard 2.5 × 3.5 inch trim.
+	// Use the actual render height, not CSS pixels or the production reduction.
+	function conformanceBodyField(key, field) {
+		if (!field || field.hidden || field.manaCost) return false;
+		var role = cardTextSemanticRole(field, key);
+		if (role) return role === 'rules';
+		var name = [key, field.name, field.csvFieldLabel].filter(Boolean).join(' ');
+		return numberedAbilityFieldIndex(key, field) > 0 ||
+			/(?:dungeonRoom|\broom\s*\d+|\b(?:ability|rules|levelup|loot\s*box|take\s*point|chapter|embark)\b)/i.test(name) ||
+			(!field.oneLine && /plantin/i.test(String(field.font || '')));
+	}
+	function conformancePrintPoints(pixels) {
+		var height = Number(card.height), width = Number(card.width);
+		return Number.isFinite(pixels) && pixels > 0 && height > 0 && width > 0
+			? pixels * (width > height ? 180 : 252) / height : null;
+	}
+	function conformancePrintSize(fits, checks) {
+		if (checks.some(function (check) {return check.area === 'Template / mapped content' && check.state === 'FAIL';}))
+			return {status:'unknown',reason:'Template content could not be fully verified.'};
+		var byKey = new Map(fits.map(function (fit) {return [fit.key, fit];}));
+		var sizes = [], missing = [];
+		Object.keys(card.text || {}).forEach(function (key) {
+			var field = card.text[key];
+			if (!conformanceBodyField(key,field) || !String(field.text || '').trim()) return;
+			var fit = byKey.get(key);
+			// Basic-land mana icons and formatting-only fields have no printed words.
+			var hasWords = String(field.text || '').replace(/{[^{}]*}/g,'').trim() || /{ruby:/i.test(field.text);
+			if (!hasWords && (!fit || fit.printPt === null)) return;
+			if (!fit || fit.failed || !Number.isFinite(fit.printPt)) missing.push(field.name || key);
+			else sizes.push(fit.printPt);
+		});
+		if (missing.length) return {status:'unknown',reason:'Unmeasured or overflowing body field(s): ' + missing.join(', ')};
+		return sizes.length ? {status:'measured',minPt:Math.min.apply(null,sizes)} : {status:'no-body'};
+	}
+
 	// Report-only diagnostics use the same mapped layout and two-pass text fitting as export.
 	function snapshotConformanceFits() {
 		return (window.CardTextFitResults || []).filter(function (fit) {
 			return fit && String(card.text?.[fit.key]?.text || '').trim() && !card.text[fit.key].hidden;
-		}).map(function (fit) { return Object.assign({}, fit, {obstacles:(fit.obstacles || []).slice()}); });
+		}).map(function (fit) { return Object.assign({}, fit, {obstacles:(fit.obstacles || []).slice(),
+			bodyField:conformanceBodyField(fit.key,card.text[fit.key]), printPt:conformancePrintPoints(fit.minimumRenderedPixels)}); });
 	}
 
 	function conformanceArtPlacement() {
@@ -2178,10 +2214,48 @@
 			catch (error) { add('Canvas exportability', 'FAIL', error.message || String(error)); }
 		}
 		return {identity:entry.identity, template:template, checks:checks, fits:fits, beforeFits:audit.beforeFits || [],
+			printSize:audit.afterFits ? conformancePrintSize(fits,checks) : {status:'unknown',reason:'Final layout not measured.'},
 			removedFlavor:audit.removedFlavor || [], failures:failures, warnings:warnings,
 			passed:checks.every(function (check) {return check.state === 'PASS';}),
 			retryable:checks.every(function (check) {return check.state === 'PASS' || check.area === 'Text fit';}) &&
 				isRetryableTextFailure(failures) && !checks.some(function (check) {return /unmeasured fields/.test(check.detail);})};
+	}
+
+	function conformancePrintSummary(records) {
+		var faces = records.map(function (record) {return record.printSize || {status:'unknown'};});
+		var groups = new Map();
+		records.forEach(function (record,i) {
+			var row = record.identity.row;
+			if (!groups.has(row)) groups.set(row,[]);
+			groups.get(row).push(faces[i]);
+		});
+		var cards = Array.from(groups.values()).map(function (group) {
+			if (group.some(function (face) {return face.status === 'unknown';})) return {status:'unknown'};
+			var measured = group.filter(function (face) {return face.status === 'measured';});
+			return measured.length ? {status:'measured',minPt:Math.min.apply(null,measured.map(function (face) {return face.minPt;}))} : {status:'no-body'};
+		});
+		var lines = ['PRINTED RULES / BODY TEXT SIZE', '------------------------------',
+			'Nominal point size at 2.5 × 3.5 inch print trim, after final fitting and any flavor removal.',
+			'Uses the smallest rendered word size across body fields; includes inline font size changes and retained flavor, excludes titles, type, P/T, mana-only fields and ruby annotations.',
+			'Cards with two faces use the smaller measured face. Unknown/overflow is not assumed to pass. A measured face can still fail other production checks.',
+			'Thresholds are inclusive, cumulative, and evaluated before rounding.'];
+		function addGroup(label, items) {
+			var measured = items.filter(function (item) {return item.status === 'measured';});
+			var none = items.filter(function (item) {return item.status === 'no-body';}).length;
+			var unknown = items.length - measured.length - none;
+			function pct(n,d) {return d ? (100*n/d).toFixed(1) + '%' : 'N/A';}
+			lines.push('', label + ': ' + items.length + ' total; ' + measured.length + ' measured; ' + none + ' no body text; ' + unknown + ' unknown/overflow');
+			[8,7].forEach(function (threshold) {
+				var count = measured.filter(function (item) {return item.minPt >= threshold;}).length;
+				lines.push('  >= ' + threshold + ' pt: ' + count + ' / ' + items.length + ' (' + pct(count,items.length) + ' of all); ' +
+					pct(count,measured.length) + ' of measured');
+			});
+			var low = measured.filter(function (item) {return item.minPt < 7;}).length;
+			lines.push('  < 7 pt: ' + low + ' (' + pct(low,measured.length) + ' of measured)');
+		}
+		addGroup('Unique cards (CSV rows)',cards);
+		addGroup('Card faces',faces);
+		return lines;
 	}
 
 	function detailedConformanceReport(records, totalCards, limit) {
@@ -2200,7 +2274,7 @@
 			'Largest required retry reduction: ' + (retryable.length ? '−' + largest + ' px' : 'None'),
 			'No PNG or ZIP files generated. CSV and saved templates are unchanged.',
 			'Asset checks verify loaded images and placement, not the artistic correctness or pixel-level visibility of their content.', '',
-			'FAILURES BY CHECK', '-----------------'];
+			].concat(conformancePrintSummary(records), ['', 'FAILURES BY CHECK', '-----------------']);
 		var categories = new Map();
 		failed.forEach(function (record) {
 			var unique = new Set(record.checks.filter(function (check) {return check.state !== 'PASS';}).map(function (check) {return check.area;}));
@@ -2225,6 +2299,8 @@
 		lines.push('', 'ALL FACES — DETAILED CHECKS', '---------------------------');
 		records.slice().sort(function (a,b) {return a.identity.row-b.identity.row || (a.identity.faceKey === 'front' ? -1 : b.identity.faceKey === 'front' ? 1 : 0);}).forEach(function (record) {
 			lines.push('', (record.passed ? '[PASS] ' : '[FAIL] ') + heading(record), '  Template: ' + record.template);
+			var print = record.printSize || {status:'unknown',reason:'Final layout not measured.'};
+			lines.push('  Minimum printed body text: ' + (print.status === 'measured' ? print.minPt.toFixed(3) + ' pt' : print.status === 'no-body' ? 'No body text' : 'Unknown — ' + (print.reason || 'not measured')));
 			record.checks.forEach(function (check) {lines.push('  [' + check.state + '] ' + check.area + ': ' + check.detail);});
 			record.fits.forEach(function (fit) {
 				var before = record.beforeFits.find(function (item) {return item.key === fit.key;});
@@ -2234,6 +2310,7 @@
 					(removed ? 'flavor removed; ' : '') + 'final −' + fit.reduction + ' px; ' +
 					(fit.failed ? 'OVERFLOW at smallest available size; additional reduction unknown' :
 					fit.reduction > limit ? 'FAIL — ' + (fit.reduction-limit) + ' px beyond limit' : 'PASS — ' + (limit-fit.reduction) + ' px remaining') +
+					(fit.bodyField && Number.isFinite(fit.printPt) ? '; printed minimum ' + fit.printPt.toFixed(3) + ' pt' : '') +
 					(fit.obstacles.length ? '; constrained by ' + fit.obstacles.join(', ') : ''));
 			});
 			record.warnings.forEach(function (warning) {lines.push('  Note: ' + warning);});

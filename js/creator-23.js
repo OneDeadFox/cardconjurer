@@ -3044,13 +3044,16 @@ function resetCardTextFitState() {
 	window.CardTextFitResults = [];
 	window.CardTextCollisionWarnings = [];
 }
-function recordCardTextFit(textObject, collisionFit, originalSize, finalSize, failed) {
+function recordCardTextFit(textObject, collisionFit, originalSize, finalSize, failed, minimumRenderedSize) {
 	if (!collisionFit || !collisionFit.key || textObject.hidden) return;
 	var reduction = Math.max(0, Math.round(originalSize - finalSize - (Number(textObject.fontSize)||0) + (Number(textObject.rangeFontReduction)||0)));
 	var obstacleLabel = collisionFit.obstacles.join(' and ') || 'a neighboring field';
 	var record = {
 		key:collisionFit.key,
 		label:collisionFit.label,
+		role:collisionFit.role,
+		// Nominal size of the smallest actual word drawn on the successful fitting pass.
+		minimumRenderedPixels:Number.isFinite(minimumRenderedSize) ? minimumRenderedSize : null,
 		obstacles:collisionFit.obstacles.slice(),
 		reduction:reduction,
 		overLimit:reduction > CARD_TEXT_IMPORT_MAX_REDUCTION,
@@ -3509,6 +3512,7 @@ function writeText(textObject, targetContext, measurement) {
 	//Repeatedly tries to draw the text at smaller and smaller sizes until it fits
 	outerloop: while (drawingText) {
 		collisionFitFailed = false;
+		var minimumRenderedSize = Infinity;
 		//Rest of the text info loaded that may have been changed by a previous attempt at drawing the text
 		var textColor = textObject.color || 'black';
 		if (textObject.conditionalColor != undefined) {
@@ -3725,6 +3729,7 @@ function writeText(textObject, targetContext, measurement) {
 				} else if (possibleCode == 'justify-right') {
 					textJustify = 'right';
 				} else if (possibleCode.startsWith('ruby:')) {
+					if (textSize > 0) minimumRenderedSize = Math.min(minimumRenderedSize, textSize);
 					var rubyState = {currentX:currentX, currentY:currentY, lineY:lineY, widestLineWidth:widestLineWidth, newLineSpacing:newLineSpacing};
 					drawRubyText(word, textObject, lineContext, paragraphContext, lineCanvas, rubyGlobalAnnSize, rubyState, {
 						textSize:textSize, textFontStyle:textFontStyle, textFont:textFont, textFontExtension:textFontExtension,
@@ -4258,6 +4263,11 @@ function writeText(textObject, targetContext, measurement) {
 			}
 			//if there's a word to write, it's not a space on a new line, and it's allowed to write words, then we write the word
 			if (wordToWrite && (currentX != startingCurrentX || wordToWrite != ' ') && !textManaCost) {
+				if (wordToWrite.trim()) {
+					var actualFontPixels = /([\d.]+)px\b/.exec(lineContext.font);
+					if (actualFontPixels && Number(actualFontPixels[1]) > 0)
+						minimumRenderedSize = Math.min(minimumRenderedSize, Number(actualFontPixels[1]));
+				}
 				var justifySettings = {
 					maxSpaceSize: 6,
 					minSpaceSize: 0
@@ -4405,7 +4415,7 @@ function writeText(textObject, targetContext, measurement) {
 					continue outerloop;
 				}
 				recordCardTextFit(textObject, collisionFit, originalStartingTextSize,
-					startingTextSize, collisionFitFailed);
+					startingTextSize, collisionFitFailed, minimumRenderedSize);
 				var trueTargetContext = targetContext;
 				if (drawToPrePTCanvas) {
 					trueTargetContext = prePTContext;
