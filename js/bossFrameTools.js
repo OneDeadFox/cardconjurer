@@ -12,6 +12,52 @@
   return /^rules$/.test(label(frame)) || /[—–-]\s*rules\b/i.test(frame.name || '') ||
    (frame.masks || []).some(mask => /^(rules|rules text)$/i.test(mask.name || ''));
  }
+ // Layers are passed in painter's order (back to front). A legacy Boss
+ // project may have its cropped multicolor type bar above the custom
+ // pipeline. Draw only that type bar behind the adjoining pipeline(s),
+ // without changing the editable project or the order of other artwork.
+ function orderTypeLineLayers(layers,data=card){
+  if(data.version!=='battle')return layers;
+  const frames=data.frames||[],typeIds=new Set(),pipelineIds=new Set();
+  for(const owner of frames){
+   for(const id of owner.resizeContainer?.typeIds||[])typeIds.add(id);
+   for(const id of owner.resizeContainer?.pinlineIds||[])pipelineIds.add(id);
+  }
+  const name=frame=>[frame.componentKind,frame.componentLabel,frame.name].filter(Boolean).join(' ');
+  const isPipeline=frame=>pipelineIds.has(frame.designLayerId)||/\b(?:pipeline|pinline)s?\b/i.test(name(frame))||
+   (frame.masks||[]).some(mask=>/^(?:pipeline|pinline)s?$/i.test(mask.name||''));
+  // Match the custom Boss pipeline rather than changing ordinary Battle
+  // frame stacks. Title-container pipelines are not part of the type bar.
+  const boss=!!data.bossFrameSettings||frames.some(frame=>/\b(?:boss|battle)\s+(?:pipeline|pinline)/i.test(name(frame)));
+  if(!boss)return layers;
+  const field=data.text?.type;
+  const rect=frame=>frame.bounds||{x:0,y:0,width:1,height:1};
+  const overlaps=(a,b)=>a.x<b.x+b.width&&a.x+a.width>b.x&&a.y<b.y+b.height&&a.y+a.height>b.y;
+  const typeArea=field&&Number.isFinite(field.x)&&Number.isFinite(field.y)&&field.width>0&&field.height>0?
+   {x:field.x,y:field.y,width:field.width,height:field.height}:null;
+  const isType=frame=>{
+   if(frame.hidden||isPipeline(frame)||/\b(?:prototype|crown|symbol|power\s*\/\s*toughness)\b/i.test(name(frame)))return false;
+   // resizeContainer.typeIds also stores some bottom prototype dividers.
+   // Only the linked element that actually crosses the type text is a type bar.
+   if(typeIds.has(frame.designLayerId)&&typeArea&&overlaps(rect(frame),typeArea))return true;
+   if(window.FrameSectionTools?.role(frame)==='type'||/^type(?: line)?$/i.test(frame.componentKind||'')||
+    (frame.masks||[]).some(mask=>/^type(?: line)?$/i.test(mask.name||'')))return true;
+   const box=rect(frame);
+   // Some old templates call the cropped type asset only "Multicolored
+   // Frame"; distinguish it from the title by the actual type-text bounds.
+   return !!typeArea&&/\bmulticolou?red?\s+frame\b/i.test(frame.name||'')&&box.height<.2&&overlaps(box,typeArea);
+  };
+  const result=layers.slice();
+  for(const type of layers.filter(isType)){
+   const typeIndex=result.indexOf(type),typeBounds=rect(type);
+   const firstPipeline=result.findIndex((frame,index)=>index<typeIndex&&!frame.hidden&&isPipeline(frame)&&
+    !/title\s+container/i.test(frame.name||'')&&
+    (overlaps(rect(frame),typeBounds))&&(!typeArea||overlaps(rect(frame),typeArea)));
+   if(firstPipeline<0)continue;
+   result.splice(typeIndex,1);result.splice(firstPipeline,0,type);
+  }
+  return result;
+ }
  function settings() { return card.bossFrameSettings || {}; }
  function status(message) { const node = document.querySelector('#boss-frame-status'); if (node) node.textContent = message; }
  function newCanvas(width, height) { const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; return canvas; }
@@ -185,7 +231,7 @@
   const destination=document.querySelector('#frame-design-boss-slot');if(destination)destination.appendChild(panel);else generic.before(panel);panel.querySelector('#boss-add-pt').onclick=addPT;panel.querySelector('#boss-symbol-face').onchange=event=>setSymbol(event.target.value);
   panel.querySelector('#boss-rules-opacity').oninput=event=>{panel.querySelector('#boss-rules-opacity-value').textContent=event.target.value+'%';};panel.querySelector('#boss-rules-opacity').onchange=event=>setRulesOpacity(event.target.value);refresh();
  }
- window.BossFrameTools={defaultStatsBounds,compactStatsBounds,isTitle,isRules,beginRules,drawRulesLayer,finishRules,setRulesOpacity,setSymbol,syncSymbols,addPT,restoreAppearance,mountElement,refresh,iconBounds,iconSource};
+ window.BossFrameTools={defaultStatsBounds,compactStatsBounds,isTitle,isRules,orderTypeLineLayers,beginRules,drawRulesLayer,finishRules,setRulesOpacity,setSymbol,syncSymbols,addPT,restoreAppearance,mountElement,refresh,iconBounds,iconSource};
  window.addEventListener('frameworkspacechanged',refresh);window.addEventListener('creatortabchanged',refresh);
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount);else mount();
 })();

@@ -1769,6 +1769,7 @@ function drawFrames() {
 	if(window.FrameTextPresets?.sync())drawTextBuffer();
 	frameContext.clearRect(0, 0, frameCanvas.width, frameCanvas.height);
 	var frameToDraw = card.frames.slice().reverse();
+	frameToDraw = window.BossFrameTools?.orderTypeLineLayers(frameToDraw,card) || frameToDraw;
 	window.BossFrameTools?.beginRules(frameToDraw);
 	var haveDrawnPrePTCanvas = false;
 	frameToDraw.forEach(item => {
