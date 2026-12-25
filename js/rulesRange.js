@@ -18,6 +18,58 @@
 	function takePointRange(range,pair=takePointFields()){
 		return pair.length===2&&pair.every(item=>range.modules.some(module=>module.elements.some(entry=>entry.kind==='text'&&!entry.layoutOnly&&entry.key===item.key)));
 	}
+	// Migrate the original Take Point template at runtime. Its two rules
+	// fields were independent fixed rectangles and could only shrink text.
+	// Only recognize the Prototype-derived Take Point layout, never ordinary
+	// Prototype cards or arbitrary custom ranges.
+	function ensureTakePointResponsiveRange(){
+		var pair=takePointFields();if(pair.length!==2)return false;
+		var existing=ranges().find(range=>takePointRange(range,pair));
+		if(existing){
+			if(existing.id!=='take-point-responsive-range'||existing.kind==='rules-section'||existing.takePointResponsiveLayout)return false;
+			var upper=existing.modules.find(module=>module.elements.some(entry=>entry.kind==='text'&&entry.key===pair[0].key));
+			if(!upper)return false;
+			// Older responsive template had a hard maximum equal to its original
+			// height. Treat it as a preferred size, not as a growth ceiling.
+			var changed=false;
+			if(Number.isFinite(upper.maxSize)&&Number.isFinite(upper.preferredSize)&&Math.abs(upper.maxSize-upper.preferredSize)<.05){
+				delete upper.maxSize;changed=true;
+			}
+			if(!existing.takePointResponsiveLayout){existing.takePointResponsiveLayout=true;changed=true;}
+			if(!existing.autoSizeModules){existing.autoSizeModules=true;changed=true;}
+			return changed;
+		}
+		if(card.version!=='prototype'||pair[0].key!=='prototype'||!['rules','rules2'].includes(pair[1].key)||!card.text?.pt2)return false;
+		if(ranges().some(range=>range.modules.some(module=>module.elements.some(entry=>entry.kind==='text'&&[pair[0].key,pair[1].key,'pt2'].includes(entry.key)))))return false;
+		var prototypeFrames=(card.frames||[]).filter(frame=>!frame.hidden&&/\bprototype\s+rules\b/i.test(frame.name||''));
+		var ptFrames=(card.frames||[]).filter(frame=>!frame.hidden&&/\bprototype\s+(?:p\/?t|power\s*\/?\s*toughness)\b/i.test(frame.name||''));
+		if(prototypeFrames.length!==1||ptFrames.length!==1)return false;
+		var prototype=pair[0].field,main=pair[1].field,pt=card.text.pt2;
+		// Preserve the authored template's combined outer rules area, text
+		// insets, split boundary and P/T offsets. Scale from the legacy
+		// native frame insets rather than guessing from text lengths.
+		var box={x:100/1500,y:prototype.y-21/2100,width:1300/1500,height:0};
+		var split=main.y-7/2100,bottom=main.y+main.height;
+		box.height=bottom-box.y;
+		var upperBox={x:box.x,y:box.y,width:box.width,height:split-box.y},lowerBox={x:box.x,y:split,width:box.width,height:bottom-split};
+		if(![box.height,upperBox.height,lowerBox.height,prototype.width,main.width].every(value=>Number.isFinite(value)&&value>0))return false;
+		var upperHeight=upperBox.height*card.height;
+		var frameEntry=(frame,anchor)=>{
+			if(!frame.designLayerId&&typeof ensureDesignLayerId==='function')ensureDesignLayerId(frame);
+			if(!frame.designLayerId)return null;
+			frame.bounds=frame.bounds||{x:0,y:0,width:1,height:1};
+			return anchor?{kind:'frame',key:frame.designLayerId,anchor:anchor,offset:offsetBounds(frame.bounds,upperBox,anchor),layoutOnly:true}:
+				{kind:'frame',key:frame.designLayerId,relative:relativeBounds(frame.bounds,upperBox),layoutOnly:true};
+		};
+		var background=frameEntry(prototypeFrames[0]),anchor={x:'left',y:'bottom'},badge=frameEntry(ptFrames[0],anchor);
+		if(!background||!badge)return false;
+		var textEntry=(key,field,container)=>({kind:'text',key:key,offset:offsetBounds(field,container),fitHeight:Math.max(0,(container.y+container.height-field.y-field.height)*card.height)});
+		var range={id:'take-point-responsive-range',name:'Take Point + Rules',direction:'vertical',rotation:0,bounds:box,autoSizeModules:true,uniformTextSize:true,takePointResponsiveLayout:true,modules:[
+			{id:'take-point-upper',name:'Take Point',sizing:'flex',size:1,minSize:Math.min(upperHeight,186*card.height/2814),preferredSize:upperHeight,elements:[textEntry(pair[0].key,prototype,upperBox),background,badge,{kind:'text',key:'pt2',anchor:anchor,offset:offsetBounds(pt,upperBox,anchor),layoutOnly:true}]},
+			{id:'take-point-lower',name:'Rules Text',sizing:'flex',size:1,minSize:30*card.height/2814,elements:[textEntry(pair[1].key,main,lowerBox)]}
+		]};
+		card.rulesRanges.push(normalizeRange(range,card.rulesRanges.length));return true;
+	}
 	function baseFontPixels(field){return Math.max(1,Math.round((Number(field.size)||.038)*card.height)+(parseInt(field.fontSize||'0',10)||0));}
 	function ranges(){if(!window.card)return[];card.rulesRanges=Array.isArray(card.rulesRanges)?card.rulesRanges:[];card.rulesRanges.forEach(normalizeRange);var point=takePointFields();if(point.length===2)card.rulesRanges.forEach(range=>{if(takePointRange(range,point))range.uniformTextSize=true;});if(card.version==='classRange')card.rulesRanges.forEach(function(range){if(!range.id.startsWith('class-rules-'))return;range.modules.forEach(function(module){module.elements.forEach(function(entry){if(entry.kind!=='text'||entry.collisionGroup)return;var name=card.text?.[entry.key]?.name||'';if(/\d+ - Cost(?: Copy)*$/.test(name)||/\d+ - Name(?: Copy)*$/.test(name)){entry.collisionGroup='class-header';entry.collisionRole=name.includes(' - Cost')?'cost':'name';}});});});return card.rulesRanges;}
 	function selected(){var list=ranges(),match=list.find(function(range){return range.id===selectedRangeId;});if(!match&&list.length){match=list[0];selectedRangeId=match.id;}return match||null;}
@@ -305,7 +357,7 @@
 		return {reductions:reductions,minimums:result.minimums,fits:result.fits};
 	}
 	function fitRenderedModules(measure){
-		var changed=false;
+		var changed=ensureTakePointResponsiveRange();
 		for(var range of ranges()){
 			if(!range.autoSizeModules||range.direction==='horizontal'||range.kind==='rules-section'||!range.modules.length)continue;
 			if(!range.modules.some(module=>module.elements.some(entry=>entry.kind==='text'&&elementTarget(entry))))continue;
@@ -369,7 +421,7 @@
 
 	// Reserve the measured height in every module first. Distribute only
 	// genuine surplus to flexible modules, respecting their caps.
-	function allocateRenderedHeights(modules,minimums,total){
+	function allocateRenderedHeights(modules,minimums,total,mainIndex){
 		var ceil=modules.map(module=>Number.isFinite(module.maxSize)?module.maxSize:Infinity),floor=modules.map((module,i)=>Math.min(ceil[i],Math.max(0,module.minSize||0,module.sizing==='fixed'?module.size:0)));
 		var sizes=minimums.map((needed,i)=>Math.max(floor[i],Math.min(ceil[i],needed)));
 		var delta=total-sizes.reduce((sum,height)=>sum+height,0);
@@ -382,6 +434,9 @@
 				sizes=sizes.map((height,i)=>height-shrink*Math.max(0,height-floor[i])/capacity);
 			}
 		}else if(delta>.01){
+			// Take Point grows to its measured text height, then gives unused
+			// space to the main rules instead of enlarging the reminder box.
+			if(Number.isInteger(mainIndex)&&mainIndex>=0&&mainIndex<modules.length){var extra=Math.min(delta,Math.max(0,ceil[mainIndex]-sizes[mainIndex]));sizes[mainIndex]+=extra;delta-=extra;}
 			// A preferred height is restored whenever the other modules fit.
 			// It is not a minimum, so long rules can reclaim that space first.
 			for(var i=0;i<modules.length&&delta>.01;i++){
@@ -424,7 +479,7 @@
 			if(range.autoSizeModules&&vertical){pixels=minimums[i]||10;if(i===lastFlex||lastFlex===undefined&&i===range.modules.length-1)pixels+=surplus;}
 			else pixels=module.sizing==='fixed'?module.size*fixedScale:(flexWeight?remaining*module.size/flexWeight:0);
 			return Math.max(module.minSize||0,Math.min(Number.isFinite(module.maxSize)?module.maxSize:Infinity,pixels));});
-		if(exactPlan||(range.autoSizeModules&&vertical&&range.modules.some(module=>Number.isFinite(module.preferredSize))))allocations=allocateRenderedHeights(range.modules,minimums,axisPixels);
+		if(exactPlan||(range.autoSizeModules&&vertical&&range.modules.some(module=>Number.isFinite(module.preferredSize))))allocations=allocateRenderedHeights(range.modules,minimums,axisPixels,range.takePointResponsiveLayout?range.modules.findIndex(module=>module.elements.some(entry=>entry.kind==='text'&&entry.key===takePointFields()[1]?.key)):undefined);
 		else if(range.modules.some(function(module){return module.minSize>0||Number.isFinite(module.maxSize);})){var delta=axisPixels-allocations.reduce(function(a,b){return a+b;},0);var eligible=range.modules.map(function(module,i){return i;}).sort(function(a,b){return (range.modules[b].sizing==='flex')-(range.modules[a].sizing==='flex');});eligible.forEach(function(i){var module=range.modules[i],change=delta>0?Math.min(delta,(Number.isFinite(module.maxSize)?module.maxSize:Infinity)-allocations[i]):Math.max(delta,(module.minSize||0)-allocations[i]);allocations[i]+=change;delta-=change;});}
 		var tooSmall=minimums.some(function(value,i){return value>allocations[i]+.01;});range.fitOverflow=!!(exactPlan&&!exactPlan.fits)||tooSmall||allocations.reduce(function(a,b){return a+b;},0)>axisPixels+.01;
 		return range.modules.map(function(module,i){var pixels=allocations[i],fraction=axisPixels>0?pixels/axisPixels:0,bounds={x:range.bounds.x,y:range.bounds.y,width:range.bounds.width,height:range.bounds.height};if(vertical){bounds.y+=range.bounds.height*cursor;bounds.height=range.bounds.height*fraction;}else{bounds.x+=range.bounds.width*cursor;bounds.width=range.bounds.width*fraction;}cursor+=fraction;return{module:module,bounds:bounds,pixels:pixels,overflow:overflow||range.fitOverflow};});
