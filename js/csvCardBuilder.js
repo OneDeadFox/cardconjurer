@@ -2061,16 +2061,23 @@
 	}
 
 	var DEFAULT_BATCH_MINIMUM_PT = 7;
+	var csvPreviewInProgress = false;
+	function activeCSVMinimumPt() {
+		var value = Number(window.CardTextProductionMinimumPt);
+		return Number.isFinite(value) && value > 0 ? value : DEFAULT_BATCH_MINIMUM_PT;
+	}
 	function fitBelowPrintMinimum(fit, minimumPt) {
 		var pt = conformancePrintPoints(fit.minimumRenderedPixels);
 		return Number.isFinite(pt) && pt < minimumPt;
 	}
 
-	function removeOverLimitFlavor(textFields, fits, minimumPt) {
+	function removeOverLimitFlavor(textFields, fits, minimumPt, takePointLayout) {
 		var removed = [];
 		var seen = new Set();
+		var pairKeys = takePointLayout?.prototypeKey && takePointLayout?.rulesKey ? [takePointLayout.prototypeKey,takePointLayout.rulesKey] : [];
+		var sharedFitFailed = (fits || []).some(function(fit) {return fit && pairKeys.includes(fit.key) && (fit.failed || fitBelowPrintMinimum(fit,minimumPt));});
 		(fits || []).forEach(function (fit) {
-			if (!fit || (!fit.failed && !fitBelowPrintMinimum(fit, minimumPt)) || seen.has(fit.key)) return;
+			if (!fit || (!fit.failed && !fitBelowPrintMinimum(fit, minimumPt) && !(sharedFitFailed && pairKeys.includes(fit.key))) || seen.has(fit.key)) return;
 			if (!conformanceBodyField(fit.key,textFields?.[fit.key])) return;
 			var field = textFields && textFields[fit.key];
 			if (!field || field.hidden) return;
@@ -2081,8 +2088,10 @@
 			if (!marker) return;
 			var rules = original.slice(0, marker.index).trimEnd();
 			var flavor = original.slice(marker.index + marker[0].length).trim();
-			// Do not remove flavor-only text or an empty flavor separator.
-			if (!rules.trim() || !flavor) return;
+			// Keep standalone flavor-only cards intact. A Take Point card with
+			// rules in its separate prototype field can still omit main-box flavor.
+			var hasTakePointRules = fit.key === takePointLayout?.rulesKey && !!String(textFields?.[takePointLayout?.prototypeKey]?.text || '').trim();
+			if ((!rules.trim() && !hasTakePointRules) || !flavor) return;
 			field.text = rules;
 			seen.add(fit.key);
 			removed.push({field:fit.label || fit.key, key:fit.key, reduction:fit.reduction, printPt:conformancePrintPoints(fit.minimumRenderedPixels)});
@@ -2091,8 +2100,8 @@
 	}
 
 	// Evaluate the actual post-layout fit of both responsive Take Point fields.
-	// The source CSV and template are never changed, and the fallback is fixed
-	// at the standard production threshold, including on a higher-limit retry.
+	// The source CSV and template are never changed. The original batch
+	// threshold determines fallbacks even on a lower-point-size retry.
 	function takePointShortFallback(cardData, fields, fits, minimumPt) {
 		var layout = takePointTextFields(cardData,fields);
 		if (!layout || !layout.prototypeKey || !layout.rulesKey) return null;
@@ -2120,13 +2129,57 @@
 		});
 	}
 
-	async function prepareBatchCard(job, face, audit, minimumPt = DEFAULT_BATCH_MINIMUM_PT) {
+	// The one fitting policy for interactive previews, conformance and exports.
+	// Always try the original mapped text, then apply one fallback at a time
+	// and measure again before deciding whether the other one is necessary.
+	async function fitMappedCardText(renderResult, minimumPt) {
+		var takePoint = null, removedFlavor = [], actions = [];
+		var layout = takePointTextFields(card,renderResult.fields);
+		var rarity = normalizeCSVSetSymbolRarity(renderResult.fields.rarity || card.infoRarity);
+		async function shortenTakePoint(){
+			takePoint = takePointShortFallback(card,renderResult.fields,window.CardTextFitResults,minimumPt);
+			if(takePoint?.changed){actions.push('takePoint');await redrawBatchText();}
+		}
+		async function removeFlavor(){
+			removedFlavor = removeOverLimitFlavor(card.text,window.CardTextFitResults,minimumPt,layout);
+			if(removedFlavor.length){actions.push('flavor');await redrawBatchText();}
+		}
+		if(rarity==='c'||rarity==='u'){
+			await removeFlavor();
+			await shortenTakePoint();
+		}else{
+			await shortenTakePoint();
+			await removeFlavor();
+		}
+		var finalFits=window.CardTextFitResults || [];
+		function sizeDescription(fit){
+			var pt=conformancePrintPoints(fit.minimumRenderedPixels);
+			return (fit.label||fit.key)+' −'+fit.reduction+' px'+(Number.isFinite(pt)?' ('+pt.toFixed(3)+' pt)':'')+(fit.failed?' (overflow)':'');
+		}
+		// Record the real order of adjustments and the final fit after both.
+		actions.forEach(function(action){
+			if(action==='takePoint'){
+				renderResult.warnings.push('Take Point: Ability 3 (short reminder) replaced Ability after '+
+					takePoint.triggered.map(function(fit){return fit.label+' needed −'+fit.reduction+' px'+(Number.isFinite(fit.printPt)?' ('+fit.printPt.toFixed(3)+' pt)':'')+(fit.failed?' (overflow)':'');}).join('; ')+
+					'. Final fit: '+finalFits.filter(function(fit){return takePoint.keys.includes(fit.key);}).map(sizeDescription).join('; ')+'.');
+			}else{
+				removedFlavor.forEach(function(removal){
+					var fitted=finalFits.find(function(fit){return fit.key===removal.key;});
+					renderResult.warnings.push(removal.field+': flavor text removed automatically (original reduction −'+removal.reduction+' px'+(Number.isFinite(removal.printPt)?' ('+removal.printPt.toFixed(3)+' pt)':'')+'; threshold '+minimumPt+' pt or unresolved overflow'+(fitted?'; final '+sizeDescription(fitted):'; no body words remain')+').');
+				});
+			}
+		});
+		if(takePoint?.missingShort)renderResult.warnings.push('Take Point: full reminder exceeded fit limit, but Ability 3 was blank or identical; full reminder retained.');
+		return {removedFlavor:removedFlavor,takePointVersion:takePoint?.version||null,actions:actions,minimumPt:minimumPt};
+	}
+
+	async function prepareBatchCard(job, face, audit, minimumPt = activeCSVMinimumPt(), isPreview = false) {
 		var renderResult = renderResultForFace(job.result, face);
 		renderResult.defaultSetSymbolCode = job.defaultSetSymbolCode;
 		renderResult.defaultArtistCredit = job.defaultArtistCredit;
 		if (audit) audit.renderResult = renderResult;
 		await applyPreviewToCurrentCard(renderResult, audit);
-		if ((renderResult.setSymbolProblem || renderResult.colorIndicatorProblem) && !audit) throw new Error(renderResult.setSymbolProblem || renderResult.colorIndicatorProblem);
+		if ((renderResult.setSymbolProblem || renderResult.colorIndicatorProblem) && !audit && !isPreview) throw new Error(renderResult.setSymbolProblem || renderResult.colorIndicatorProblem);
 		if (audit) audit.layoutReady = true;
 		// Named template loads do not always use the frame image tracker.
 		// Check their actual frame and mask images before declaring conformance.
@@ -2138,36 +2191,26 @@
 		}
 		var originalFitWarnings = (window.CardTextCollisionWarnings || []).slice();
 		await new Promise(function (resolve) {
-			requestAnimationFrame(function () {
-				requestAnimationFrame(resolve);
-			});
+			requestAnimationFrame(function () {requestAnimationFrame(resolve);});
 		});
-		// Work on the fully mapped live text, not the CSV or the saved project.
-		// This also handles alternate faces and numbered rules boxes.
 		if (audit) audit.beforeFits = snapshotConformanceFits();
-		var takePoint = takePointShortFallback(card,renderResult.fields,window.CardTextFitResults,minimumPt);
-		if (takePoint?.changed) await redrawBatchText();
-		var removedFlavor = removeOverLimitFlavor(card.text, window.CardTextFitResults,minimumPt);
-		if (removedFlavor.length) await redrawBatchText();
-		if (takePoint?.changed) {
-			var finalFits = (window.CardTextFitResults || []).filter(function (fit) {return takePoint.keys.includes(fit.key);});
-			renderResult.warnings.push('Take Point: Ability 3 (short reminder) replaced Ability after ' +
-				takePoint.triggered.map(function (fit) {return fit.label + ' needed −' + fit.reduction + ' px' + (Number.isFinite(fit.printPt) ? ' ('+fit.printPt.toFixed(3)+' pt)' : '') + (fit.failed ? ' (overflow)' : '');}).join('; ') +
-				'. Final fit: ' + finalFits.map(function (fit) {return (fit.label||fit.key) + ' −' + fit.reduction + ' px' + (fit.failed ? ' (overflow)' : '');}).join('; ') + '.');
-		} else if (takePoint?.missingShort) {
-			renderResult.warnings.push('Take Point: full reminder exceeded fit limit, but Ability 3 was blank or identical; full reminder retained.');
-		}
-		if (typeof drawCard === 'function') {
-			drawCard();
-		}
+		// Remove stale warnings from the initial render; the final fit replaces them.
+		renderResult.warnings = renderResult.warnings.filter(function(warning){return !originalFitWarnings.includes(warning);});
+		var fitting = await fitMappedCardText(renderResult,minimumPt);
+		renderResult.textFitting = fitting;
+		if (typeof drawCard === 'function') drawCard();
 		if (audit) {
 			audit.afterFits = snapshotConformanceFits();
-			audit.removedFlavor = removedFlavor;
-			audit.takePointVersion = takePoint?.version || null;
+			audit.removedFlavor = fitting.removedFlavor;
+			audit.takePointVersion = fitting.takePointVersion;
 		}
-		return {removedFlavor:removedFlavor, warnings:renderResult.warnings.filter(function (warning) {
-			return !originalFitWarnings.includes(warning);
-		})};
+		var warnings=renderResult.warnings.slice();
+		if(isPreview){
+			// The preview should show the actual remaining fit problems, even
+			// when both fallbacks have already been used.
+			renderResult.warnings=[...new Set(warnings.concat(window.CardTextCollisionWarnings||[]))];
+		}
+		return {removedFlavor:fitting.removedFlavor, warnings:warnings, renderResult:renderResult};
 	}
 
 	// Estimate nominal printed font size at standard 2.5 × 3.5 inch trim.
@@ -2344,6 +2387,7 @@
 			'Take Point faces using full reminder: ' + records.filter(function (record) {return record.takePointVersion === 'full';}).length,
 			'Take Point faces using short reminder (Ability 3): ' + records.filter(function (record) {return record.takePointVersion === 'short';}).length,
 			'Production minimum printed body text: ' + limit + ' pt; flavor removed or Take Point shortened when body text falls below this minimum or overflows',
+			'Fallback priority: Common/Uncommon — flavor first; Rare/Mythic — Take Point first. Re-fit after each adjustment.',
 			'Font-size-only retry candidates: ' + retryable.length,
 			'Smallest required retry point size: ' + (retryable.length ? smallest.toFixed(3) + ' pt' : 'None'),
 			'No PNG or ZIP files generated. CSV and saved templates are unchanged.',
@@ -2581,7 +2625,7 @@
 			var ptInput = document.createElement('input');
 			ptInput.id = ptLabel.htmlFor;
 			ptInput.type = 'number'; ptInput.min = 0.001; ptInput.step = 0.001; ptInput.required = true;
-			ptInput.value = DEFAULT_BATCH_MINIMUM_PT;
+			ptInput.value = activeCSVMinimumPt();
 			ptInput.style.cssText = 'display:block;margin:8px 0 12px;width:140px;';
 			form.append(ptLabel, ptInput);
 			if (!conformanceOnly) form.append(checkboxLabel, sizeLabel, input, estimate);
@@ -2710,7 +2754,9 @@
 		var selectedResult = buildCard(rowIndex);
 		var restoreFace = selectedFace === 'back' && selectedResult.transform ? 'back' :
 			(selectedResult.transform ? 'front' : 'single');
-		await applyPreviewToCurrentCard(renderResultForFace(selectedResult, restoreFace));
+		var prepared = await prepareBatchCard({result:selectedResult}, restoreFace, null, activeCSVMinimumPt(), true);
+		window.lastCSVPreview = prepared.renderResult;
+		showCSVPreviewStatus(selectedResult,prepared.renderResult,restoreFace,rowIndex);
 	}
 
 	async function exportBatch(conformanceOnly) {
@@ -2720,6 +2766,7 @@
 		var button = document.querySelector('#csv-batch-export');
 		var conformanceButton = document.querySelector('#csv-batch-conformance');
 		if (button.disabled || conformanceButton?.disabled) return;
+		if (csvPreviewInProgress) {status.textContent='Wait for the current card preview to finish fitting.';return;}
 		var rowErrors = new Map();
 		var globalErrors = [];
 		CSVImporter.getValidationErrors().forEach(function (message) {
@@ -2751,6 +2798,7 @@
 			return;
 		}
 		if (button.disabled || conformanceButton?.disabled) return;
+		if (csvPreviewInProgress) {status.textContent='Wait for the current card preview to finish fitting.';return;}
 		var csvState = CSVImporter.getState();
 		var defaultSetSymbolCode = csvDefaultSetSymbolCode();
 		var defaultArtistCredit = csvDefaultArtistCredit();
@@ -2865,12 +2913,7 @@
 									return !/CSV minimum printed body text is /.test(warning);
 								}));
 							}
-							prepared.removedFlavor.forEach(function (removal) {
-									var fitted = (window.CardTextFitResults || []).find(function (fit) { return fit.key === removal.key; });
-									warnings.push(removal.field + ': flavor text removed automatically (original reduction −' +
-										removal.reduction + ' px' + (Number.isFinite(removal.printPt) ? ' ('+removal.printPt.toFixed(3)+' pt)' : '') + '; threshold ' + minimumPt + ' pt or unresolved overflow' +
-										(fitted ? '; new reduction −' + fitted.reduction + ' px' : '') + ').');
-								});
+
 							if (warnings.length) {
 								warningCards.push(Object.assign({}, identity, {message:[...new Set(warnings)].join(' ')}));
 							}
@@ -2998,33 +3041,50 @@
 		}
 	}
 
-	function getNameColumn(csvState) {
-		return csvState.mappings.indexOf('field:name');
+	// Retain original CSV row indices: the back-face dropdown is a filtered
+	// view of the imported rows, not a newly numbered list.
+	function updateCSVPreviewRows(faceChanged) {
+		var csvState=CSVImporter.getState();
+		var selector=document.querySelector('#csv-card-preview-row');
+		if(!selector)return;
+		var back=document.querySelector('#csv-card-preview-face')?.value==='back';
+		var previous=selector.value;
+		var nameColumn=csvState.mappings.lastIndexOf('field:name');
+		var altNameColumn=csvState.mappings.lastIndexOf('field:altName');
+		var transformColumn=csvState.mappings.lastIndexOf('field:transform');
+		selector.innerHTML='';
+		var count=0;
+		csvState.rows.forEach(function(row,index){
+			if(back&&(transformColumn<0||!parseBoolean(row[transformColumn])))return;
+			var name=nameColumn>=0?String(row[nameColumn]||'').trim():'';
+			var altName=altNameColumn>=0?String(row[altNameColumn]||'').trim():'';
+			var option=document.createElement('option');
+			option.value=String(index);
+			option.textContent='Row '+(index+2)+(back&&altName?': '+altName+(name&&name!==altName?' (front: '+name+')':''):(name?': '+name:''));
+			selector.appendChild(option);count++;
+		});
+		selector.disabled=!count;
+		if(!count){
+			var empty=document.createElement('option');
+			empty.value='';empty.textContent=back?'No cards with back faces':'No imported cards';empty.disabled=true;
+			selector.appendChild(empty);selector.value='';
+		}else if(Array.from(selector.options).some(function(option){return option.value===previous;}))selector.value=previous;
+		if(faceChanged){
+			var status=document.querySelector('#csv-card-preview-status');
+			if(status)status.textContent=!count?(back?'No imported rows are marked Transform = TRUE.':'No imported cards.'):(back?count+' back face(s) available. Select a card to preview.':count+' card(s) available. Select a card to preview.');
+		}
 	}
 
 	function csvChanged() {
 		// The asset library refreshes the selector when its asynchronous load finishes.
-		Promise.resolve(window.FrameProjectStore?.ready?.()).then(function () { refreshCSVSetSymbolFamilies(true); });
-		var csvState = CSVImporter.getState();
-		var selector = document.querySelector('#csv-card-preview-row');
-		if (!selector) {
-			return;
-		}
-
-		selector.innerHTML = '';
-		var nameColumn = getNameColumn(csvState);
-		csvState.rows.forEach(function (row, index) {
-			var option = document.createElement('option');
-			option.value = index;
-			var name = nameColumn >= 0 ? String(row[nameColumn] || '').trim() : '';
-			option.textContent = 'Row ' + (index + 2) + (name ? ': ' + name : '');
-			selector.appendChild(option);
-		});
-		var faceSelector = document.querySelector('#csv-card-preview-face');
-		if (faceSelector) {
-			faceSelector.value = 'front';
-		}
+		Promise.resolve(window.FrameProjectStore?.ready?.()).then(function() {refreshCSVSetSymbolFamilies(true);});
+		updateCSVPreviewRows(false);
 	}
+	// Capture the change before any inline preview handler, so the selected
+	// CSV index always belongs to the newly chosen face type.
+	document.addEventListener('change',function(event){
+		if(event.target?.id==='csv-card-preview-face')updateCSVPreviewRows(true);
+	},true);
 
 	function captureTemplate() {
 		var status = document.querySelector('#csv-template-status');
@@ -3046,6 +3106,8 @@
 
 	async function previewSelectedRow() {
 		var status = document.querySelector('#csv-card-preview-status');
+		if (csvPreviewInProgress) return;
+		if (document.querySelector('#csv-batch-export')?.disabled || document.querySelector('#csv-batch-conformance')?.disabled) {status.textContent='Wait for the active batch to finish.';return;}
 		var errors = CSVImporter.getValidationErrors();
 		if (errors.length) {
 			status.textContent = 'Resolve the CSV validation issues before previewing a card.';
@@ -3058,20 +3120,32 @@
 			return;
 		}
 
+		var rowIndex=Number(selector.value);
+		var faceSelector = document.querySelector('#csv-card-preview-face');
+		var requestedFace = faceSelector ? faceSelector.value : 'front';
+		csvPreviewInProgress=true;
+		status.textContent='Fitting the selected card at '+activeCSVMinimumPt()+' pt minimum…';
 		try {
 			await prepareCSVSetSymbolSetup();
-			var result = buildCard(Number(selector.value));
-			var faceSelector = document.querySelector('#csv-card-preview-face');
-			var requestedFace = faceSelector ? faceSelector.value : 'front';
+			var result = buildCard(rowIndex);
 			var face = requestedFace === 'back' ? 'back' : (result.transform ? 'front' : 'single');
-			var renderResult = renderResultForFace(result, face);
-			await applyPreviewToCurrentCard(renderResult);
+			var prepared = await prepareBatchCard({result:result},face,null,activeCSVMinimumPt(),true);
+			var renderResult = prepared.renderResult;
 			window.lastCSVPreview = renderResult;
-			var appliedValues = [
+			showCSVPreviewStatus(result,renderResult,face,rowIndex);
+		} catch (error) {
+			status.textContent = error.message || 'The selected row could not be previewed.';
+		} finally {csvPreviewInProgress=false;}
+	}
+
+	function showCSVPreviewStatus(result,renderResult,face,rowIndex) {
+		var status=document.querySelector('#csv-card-preview-status');
+		if(!status)return;
+		var appliedValues = [
 				'Title: ' + ((card.text.title && card.text.title.text) || '(blank)'),
 				'Mana: ' + ((card.text.mana && card.text.mana.text) || '(blank)'),
 				'Type: ' + ((card.text.type && card.text.type.text) || '(blank)'),
-				'Rules: ' + ((card.text.rules && card.text.rules.text) || '(blank)'),
+				'Rules: ' + (card.text.rules?.text || card.text.rules2?.text || '(blank)'),
 				'P/T: ' + ((card.text.pt && card.text.pt.text) || '(blank)'),
 				'Template: ' + (renderResult.appliedTemplateName || (renderResult.appliedBuiltInLayout ? 'CSV built-in layout' : 'captured session fallback')),
 				'Frame: ' + (renderResult.appliedFrameType || 'Captured template'),
@@ -3084,12 +3158,9 @@
 			];
 			var faceDescription = result.transform ? (face === 'back' ? 'back face of ' : 'front face of ') : '';
 			status.textContent = 'Previewed ' + faceDescription +
-				(result.fields.name || 'row ' + (Number(selector.value) + 2)) +
-				'. Applied ' + appliedValues.join('; ') + '.' +
+				(result.fields.name || 'row ' + (rowIndex + 2)) +
+				'. Minimum printed body text: ' + renderResult.textFitting.minimumPt + ' pt. '+ (renderResult.textFitting.takePointVersion ? 'Take Point reminder: '+(renderResult.textFitting.takePointVersion==='short'?'Short (Ability 3)':'Full (Ability)')+'. ' : '') + 'Applied ' + appliedValues.join('; ') + '.' +
 				(renderResult.warnings.length ? ' ' + renderResult.warnings.join(' ') : '');
-		} catch (error) {
-			status.textContent = error.message || 'The selected row could not be previewed.';
-		}
 	}
 
 
