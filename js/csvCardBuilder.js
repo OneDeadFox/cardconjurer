@@ -2445,24 +2445,30 @@
 		return face === 'front' ? 'Front' : face === 'back' ? 'Back' : 'Single face';
 	}
 
+	// The mapped primary fields no longer carry altName/altArtFile after a
+	// successful build. Use the corresponding face's actual mapped fields;
+	// raw alternate columns are the fallback for CSV validation failures.
 	function batchReportIdentity(job, face) {
 		var fields = job.result.fields || {};
-		var cardName = face === 'back' ? (fields.altName || fields.name) : fields.name;
-		cardName = cardName || 'Row ' + (job.rowIndex + 2);
-		var requestedName = String(fields.outputFilename || fields.name || cardName).trim().replace(/\.png$/i, '');
+		var alternate = job.result.alternateFields || {};
+		var frontName = String(fields.name || '').trim();
+		var backName = String(alternate.name || fields.altName || '').trim();
+		var cardName = (face === 'back' ? backName || frontName : frontName) || 'Row ' + (job.rowIndex + 2);
+		// Double-faced cards share the Card ID but have their own face name.
+		// Preserve custom output filenames for ordinary single-faced cards.
+		var requestedName = String(face === 'single' ? fields.outputFilename || cardName : cardName).trim().replace(/\.png$/i, '');
 		var cardId = String(fields.cardId || '').trim();
 		if (cardId && requestedName !== cardId && !requestedName.startsWith(cardId + ' ') &&
 			!requestedName.startsWith(cardId + '-') && !requestedName.startsWith(cardId + '_')) {
 			requestedName = cardId + ' ' + requestedName;
 		}
 		var safeCardName = sanitizeBaseName(requestedName, 'Card-' + (job.rowIndex + 2));
-		var faceLabel = face === 'front' ? 'Front' : face === 'back' ? 'Back' : '';
 		return {
 			row:job.rowIndex + 2,
 			rowIndex:job.rowIndex,
 			name:cardName,
-			imageName:safeCardName + (faceLabel ? ' - ' + faceLabel : '') + '.png',
-			artFile:face === 'back' ? (fields.altArtFile || fields.artFile || '') : (fields.artFile || ''),
+			imageName:safeCardName + '.png',
+			artFile:face === 'back' ? (alternate.artFile || fields.altArtFile || fields.artFile || '') : (fields.artFile || ''),
 			face:batchFaceLabel(face),
 			faceKey:face
 		};
