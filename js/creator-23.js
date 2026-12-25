@@ -3157,7 +3157,7 @@ async function drawTextOnce() {
 		DungeonModules.refresh();
 	}
 	// Resolve flexible module heights with the real renderer after fonts load.
-	if (window.RulesRange?.fitRenderedModules(function (field, width, reduction, height) {
+	function measureRangeField(field,width,reduction,height) {
 		var previousFont = savedFont, previousRoll = savedRollYPosition, previousBetween = drawTextBetweenFrames;
 		savedFont = null;
 		try {
@@ -3165,17 +3165,24 @@ async function drawTextOnce() {
 		} finally {
 			savedFont = previousFont; savedRollYPosition = previousRoll; drawTextBetweenFrames = previousBetween;
 		}
-	})) {
+	}
+	if (window.RulesRange?.fitRenderedModules(measureRangeField)) {
 		redrawFrames = true;
 		drawFrames();
 	}
 	// Sample the current composited art/frame, never yesterday's text pixels.
 	drawCard(true);
-	await window.FrameSectionTools?.fitUniformText(async function (field, key) {
+	async function checkRangeField(field,key) {
 		resetCardTextFitState();
-		await writeText(field, textContext);
-		return !cardTextFitResults.find(function (fit) { return fit.key === key; })?.failed;
-	});
+		await writeText(field,textContext);
+		var result = cardTextFitResults.find(function (fit) {return fit.key===key;});
+		return !!result && !result.failed;
+	}
+	await window.FrameSectionTools?.fitUniformText(checkRangeField);
+	if(await window.RulesRange?.fitTakePointUniformText(measureRangeField,checkRangeField)){
+		redrawFrames=true;
+		drawFrames();
+	}
 	textContext.clearRect(0, 0, textCanvas.width, textCanvas.height);
 	prePTContext.clearRect(0, 0, prePTCanvas.width, prePTCanvas.height);
 	drawTextBetweenFrames = false;
@@ -3377,7 +3384,7 @@ function writeText(textObject, targetContext, measurement) {
 	if (measurement) fontSizeModifier = Math.max(1 - startingTextSize, fontSizeModifier);
 	// Measure the size actually needed. CSV export enforces its separate production limit.
 	var collisionMinimumTextSize = Math.min(startingTextSize, Math.max(1, 1 - fontSizeModifier));
-	if (measurement || (textObject.rangeUniformTextSize && !textObject.rangeClip)) collisionMinimumTextSize = startingTextSize;
+	if (measurement || (textObject.rangeUniformTextSize && (!textObject.rangeClip || window.RulesRange?.isTakePointBodyField(textObject)))) collisionMinimumTextSize = startingTextSize;
 	var collisionFit = measurement ? {key:cardTextObjectKey(textObject),role:cardTextSemanticRole(textObject),width:textWidth,height:textHeight,regions:[],obstacles:[],restricted:false} : getCardTextCollisionFit(textObject, textWidth, textHeight);
 	var dungeonVerticalArea=card.version==='dungeonModules'&&window.DungeonModules?.textVerticalArea(textObject);
 	// Ordinary horizontal rules use visible ink, not the final empty line advance.
