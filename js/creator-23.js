@@ -2669,7 +2669,7 @@ function fontSizedEdited() {
 	drawTextBuffer();
 }
 
-var CARD_TEXT_IMPORT_MAX_REDUCTION = 27;
+window.CardTextProductionMinimumPt = 7;
 var cardTextFitResults = [];
 var cardTextCollisionWarnings = [];
 window.CardTextFitResults = [];
@@ -2700,6 +2700,20 @@ function cardTextSemanticRole(textObject, key) {
 	if (/^pt\d*$/.test(keyName) || /^(pt|frontpt|reversept|powertoughness)\d*$/.test(label)) return 'pt';
 	if (/^rarity\d*$/.test(keyName) || /^rarity\d*$/.test(label)) return 'rarity';
 	return '';
+}
+function cardTextPrintPoints(pixels, data=card) {
+	var height=Number(data.height), width=Number(data.width);
+	return Number.isFinite(pixels) && pixels>0 && height>0 && width>0 ? pixels*(width>height?180:252)/height : null;
+}
+function cardTextIsBodyField(key,field) {
+	if (!field || field.hidden || field.manaCost) return false;
+	var role=cardTextSemanticRole(field,key);
+	if (role) return role==='rules';
+	var name=[key,field.name,field.csvFieldLabel].filter(Boolean).join(' ');
+	return /^(?:level\d+c|ability\d+)$/i.test(key) ||
+		/^\d+\s*-\s*Text$/i.test(String(field.name||'').trim()) ||
+		/(?:dungeonRoom|\broom\s*\d+|\b(?:ability|rules|levelup|loot\s*box|take\s*point|chapter|embark)\b)/i.test(name) ||
+		(!field.oneLine && /plantin/i.test(String(field.font||'')));
 }
 function cardTextHasVisibleContent(textObject) {
 	if (!textObject || textObject.hidden) return false;
@@ -3056,7 +3070,9 @@ function recordCardTextFit(textObject, collisionFit, originalSize, finalSize, fa
 		minimumRenderedPixels:Number.isFinite(minimumRenderedSize) ? minimumRenderedSize : null,
 		obstacles:collisionFit.obstacles.slice(),
 		reduction:reduction,
-		overLimit:reduction > CARD_TEXT_IMPORT_MAX_REDUCTION,
+		printPt:cardTextPrintPoints(minimumRenderedSize),
+		bodyField:cardTextIsBodyField(collisionFit.key,textObject),
+		overLimit:cardTextIsBodyField(collisionFit.key,textObject) && Number.isFinite(cardTextPrintPoints(minimumRenderedSize)) && cardTextPrintPoints(minimumRenderedSize) < window.CardTextProductionMinimumPt,
 		failed:!!failed
 	};
 	var existingIndex = cardTextFitResults.findIndex(function (item) { return item.key === record.key; });
@@ -3069,7 +3085,7 @@ function recordCardTextFit(textObject, collisionFit, originalSize, finalSize, fa
 			: collisionFit.label + ' still exceeds its own text box at the smallest available size.';
 		if (!cardTextCollisionWarnings.includes(warning)) cardTextCollisionWarnings.push(warning);
 	} else if (record.overLimit) {
-		cardTextCollisionWarnings.push(collisionFit.label + ' needs −' + reduction + ' px; CSV production limit is −27 px.');
+		cardTextCollisionWarnings.push(collisionFit.label + ' needs −' + reduction + ' px (' + record.printPt.toFixed(3) + ' pt); CSV minimum printed body text is ' + window.CardTextProductionMinimumPt + ' pt.');
 	}
 }
 function publishCardTextFitState() {
@@ -3077,20 +3093,15 @@ function publishCardTextFitState() {
 	window.CardTextCollisionWarnings = cardTextCollisionWarnings.slice();
 	var status = document.querySelector('#text-collision-status');
 	if (!status) return;
-	if (cardTextCollisionWarnings.length) {
-		status.textContent = 'Text collision warning: ' + cardTextCollisionWarnings.join(' ');
-		status.classList.add('error');
-		return;
-	}
-	status.classList.remove('error');
-	var adjusted = cardTextFitResults.filter(function (item) { return item.reduction > 0; });
-	if (adjusted.length) {
-		status.textContent = 'Automatically fitted: ' + adjusted.map(function (item) {
-			return item.label + ' −' + item.reduction + ' px';
-		}).join('; ') + '.';
-	} else {
-		status.textContent = 'No active text collisions.';
-	}
+	var measured = cardTextFitResults.filter(function(item) {
+		return cardTextHasVisibleContent(card.text[item.key]) && (Number.isFinite(item.printPt) || item.reduction>0);
+	});
+	var details=measured.map(function(item) {
+		return item.label+' −'+item.reduction+' px'+(Number.isFinite(item.printPt)?' ('+item.printPt.toFixed(3)+' pt)':' (no printed words)');
+	}).join('; ');
+	status.classList.toggle('error',!!cardTextCollisionWarnings.length);
+	status.textContent=(details ? 'Text fit at print size: '+details+'.' : 'No active text collisions.')+
+		(cardTextCollisionWarnings.length?' Warnings: '+cardTextCollisionWarnings.join(' '):'');
 }
 function drawTextBuffer() {
 	clearTimeout(writingText);

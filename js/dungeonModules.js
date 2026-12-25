@@ -381,11 +381,12 @@
 	function roomPadding(room,data=card) {
 		var box=room.bounds,explicit=Number.isFinite(room.padding)?room.padding:data.dungeonPadding;
 		var value=Number.isFinite(explicit)?Math.max(0,explicit):data.height*.0381*.5,vertical=(room.verticalPadding||data.dungeonVerticalPadding||{});
-		var y=Math.min(value,Number.isFinite(explicit)?Math.max(0,(box.height*data.height-10)/2):box.height*data.height*.12);
+		var compact=data.dungeonAutoFit&&!Number.isFinite(explicit);
+		var y=Math.min(compact?Math.min(value,data.height*.006):value,Number.isFinite(explicit)?Math.max(0,(box.height*data.height-10)/2):box.height*data.height*(compact?.06:.12));
 		var top=Number.isFinite(vertical.top)?vertical.top:y,bottom=Number.isFinite(vertical.bottom)?vertical.bottom:y;
 		var sum=top+bottom,limit=Math.max(0,box.height*data.height-10),ratio=sum>limit?limit/sum:1;
 		return {x:Math.min(value,Number.isFinite(explicit)?Math.max(0,(box.width*data.width-10)/2):box.width*data.width*.12),
-			y:y,top:top*ratio,bottom:bottom*ratio,requestedTop:Number.isFinite(vertical.top)?vertical.top:value,requestedBottom:Number.isFinite(vertical.bottom)?vertical.bottom:value,
+			y:y,top:top*ratio,bottom:bottom*ratio,requestedTop:Number.isFinite(vertical.top)?vertical.top:(compact?y:value),requestedBottom:Number.isFinite(vertical.bottom)?vertical.bottom:(compact?y:value),
 			value:value,explicit:Number.isFinite(explicit)||Number.isFinite(vertical.top)||Number.isFinite(vertical.bottom),auto:!!vertical.auto};
 	}
 	function setPadding(value,all) {
@@ -405,16 +406,21 @@
 		text.width=Math.max(10/data.width,box.width-2*pad.x/data.width);
 		text.height=Math.max(10/data.height,box.height-(pad.top+pad.bottom)/data.height);
 	}
-	// Rendering-only clearance: keep authored padding and room geometry intact.
-	function textVerticalArea(text,data=card){
-		var list=data.dungeonModules||[],room=list.find(function(r){return data.text?.[r.textKey]===text;});if(!room)return null;
-		var b=room.bounds,pad=roomPadding(room,data),top=b.y*data.height+pad.top,bottom=(b.y+b.height)*data.height-pad.bottom;
+	// Use the same doorway clearance for auto-fit and final rendering.
+	function roomDoorClearance(room,data=card){
+		var b=room.bounds,top=0,bottom=0;
 		var material=pipelineProfile(null,null,data),thickness=material?material.top.length/material.sourceHeight*((material.samplePlacement||material.placement).height||1)*data.height:Math.max(3,data.height*.006);
-		doorways(list).forEach(function(door){if(door.axis!=='horizontal'||door.x<b.x||door.x>b.x+b.width)return;
+		doorways(data.dungeonModules||[]).forEach(function(door){if(door.axis!=='horizontal'||door.x<b.x||door.x>b.x+b.width)return;
 			var opening=Math.min(data.height*.0381,door.span*data.width*.5),half=Math.min(thickness*1.5,opening*.65)*.4,clearance=half+Math.max(4,data.height*.003);
-			if(Math.abs(door.y-b.y)<.001)top=Math.max(top,b.y*data.height+clearance);
-			if(Math.abs(door.y-b.y-b.height)<.001)bottom=Math.min(bottom,(b.y+b.height)*data.height-clearance);
+			if(Math.abs(door.y-b.y)<.001)top=Math.max(top,clearance);
+			if(Math.abs(door.y-b.y-b.height)<.001)bottom=Math.max(bottom,clearance);
 		});
+		return {top:top,bottom:bottom};
+	}
+	function textVerticalArea(text,data=card){
+		var room=(data.dungeonModules||[]).find(function(r){return data.text?.[r.textKey]===text;});if(!room)return null;
+		var b=room.bounds,pad=roomPadding(room,data),clearance=roomDoorClearance(room,data);
+		var top=b.y*data.height+Math.max(pad.top,clearance.top),bottom=(b.y+b.height)*data.height-Math.max(pad.bottom,clearance.bottom);
 		return {top:top-(text.y||0)*data.height,bottom:bottom-(text.y||0)*data.height};
 	}
 
@@ -462,14 +468,16 @@
 		function index(value){return levels.findIndex(function(level){return Math.abs(level-value)<.001;});}
 		var records=list.map(function(room){var text=field(room),box=room.bounds,base=text?((Number(text.size)||.038)*height+(parseInt(text.fontSize||'0',10)||0)):0;
 			if(text){common=Math.min(common,Math.max(1,base));if(!room.autoFitFont)room.autoFitFont={reduction:Number(text.rangeFontReduction)||0,uniform:!!text.rangeUniformTextSize};}
-			return {room:room,text:text,base:base,start:index(box.y*height),end:index((box.y+box.height)*height)};
+			return {room:room,text:text,base:base,start:index(box.y*height),end:index((box.y+box.height)*height),clearance:roomDoorClearance(room)};
 		});
 		if(!Number.isFinite(common))common=.0324*height;
 		function solve(reduction){
-			var padding=grid().cell*.5;
+			var padding=height*.006;
 			records.forEach(function(record){var box=record.room.bounds,pad=roomPadding(record.room),inset=pad.x,width=Math.max(10,box.width*card.width-2*inset);
 				var measured=record.text?RulesRange.measureModuleText(record.text,width,record.base-common+reduction):0;
-				record.minimum=Math.max(20,(pad.explicit?measured+pad.requestedTop+pad.requestedBottom:Math.min(measured/.76,measured+2*padding)));
+				var compactPadding=Math.min(padding,measured*.06/.88);
+				var top=Math.max(record.clearance.top,pad.explicit?pad.requestedTop:compactPadding),bottom=Math.max(record.clearance.bottom,pad.explicit?pad.requestedBottom:compactPadding);
+				record.minimum=Math.max(20,measured+top+bottom);
 			});
 			var positions=[0];
 			for(var i=1;i<levels.length;i++){
@@ -495,7 +503,7 @@
 			return output;
 		}
 		function overflow(raw,positions){return raw[raw.length-1]>available+.01&&!hasLocks || positions[positions.length-1]>available+.01 || records.some(function(r){return positions[r.end]-positions[r.start]<r.minimum-.01;});}
-		var reduction=0,raw=solve(0),positions=constrain(raw),limit=Math.min(25,Math.max(0,Math.floor(common-1)));
+		var reduction=0,raw=solve(0),positions=constrain(raw),limit=Math.max(0,Math.floor(common-1));
 		while(overflow(raw,positions)&&reduction<limit){raw=solve(++reduction);positions=constrain(raw);}
 		card.dungeonAutoFitOverflow=overflow(raw,positions);
 		var changed=false;

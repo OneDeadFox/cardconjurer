@@ -2060,15 +2060,18 @@
 		await writable.close();
 	}
 
-	var DEFAULT_BATCH_REDUCTION = 27;
-	var FLAVOR_REMOVAL_REDUCTION = DEFAULT_BATCH_REDUCTION;
-	var TAKE_POINT_SHORT_REDUCTION = DEFAULT_BATCH_REDUCTION;
+	var DEFAULT_BATCH_MINIMUM_PT = 7;
+	function fitBelowPrintMinimum(fit, minimumPt) {
+		var pt = conformancePrintPoints(fit.minimumRenderedPixels);
+		return Number.isFinite(pt) && pt < minimumPt;
+	}
 
-	function removeOverLimitFlavor(textFields, fits) {
+	function removeOverLimitFlavor(textFields, fits, minimumPt) {
 		var removed = [];
 		var seen = new Set();
 		(fits || []).forEach(function (fit) {
-			if (!fit || (!fit.failed && !(fit.reduction >= FLAVOR_REMOVAL_REDUCTION)) || seen.has(fit.key)) return;
+			if (!fit || (!fit.failed && !fitBelowPrintMinimum(fit, minimumPt)) || seen.has(fit.key)) return;
+			if (!conformanceBodyField(fit.key,textFields?.[fit.key])) return;
 			var field = textFields && textFields[fit.key];
 			if (!field || field.hidden) return;
 			var original = String(field.text || '');
@@ -2082,7 +2085,7 @@
 			if (!rules.trim() || !flavor) return;
 			field.text = rules;
 			seen.add(fit.key);
-			removed.push({field:fit.label || fit.key, key:fit.key, reduction:fit.reduction});
+			removed.push({field:fit.label || fit.key, key:fit.key, reduction:fit.reduction, printPt:conformancePrintPoints(fit.minimumRenderedPixels)});
 		});
 		return removed;
 	}
@@ -2090,13 +2093,13 @@
 	// Evaluate the actual post-layout fit of both responsive Take Point fields.
 	// The source CSV and template are never changed, and the fallback is fixed
 	// at the standard production threshold, including on a higher-limit retry.
-	function takePointShortFallback(cardData, fields, fits) {
+	function takePointShortFallback(cardData, fields, fits, minimumPt) {
 		var layout = takePointTextFields(cardData,fields);
 		if (!layout || !layout.prototypeKey || !layout.rulesKey) return null;
 		var bodyFits = (fits || []).filter(function (fit) {
 			return fit && [layout.prototypeKey,layout.rulesKey].includes(fit.key);
 		});
-		var triggered = bodyFits.filter(function (fit) {return fit.failed || fit.reduction > TAKE_POINT_SHORT_REDUCTION;});
+		var triggered = bodyFits.filter(function (fit) {return fit.failed || fitBelowPrintMinimum(fit, minimumPt);});
 		if (!triggered.length) return {version:'full',changed:false};
 		var shortText = normalizeCardTextWhitespace(fields.ability3 || '');
 		var prototype = cardData.text[layout.prototypeKey];
@@ -2105,7 +2108,7 @@
 		}
 		prototype.text = shortText;
 		return {version:'short',changed:true,triggered:triggered.map(function (fit) {
-			return {key:fit.key,label:fit.label||fit.key,reduction:fit.reduction,failed:!!fit.failed};
+			return {key:fit.key,label:fit.label||fit.key,reduction:fit.reduction,printPt:conformancePrintPoints(fit.minimumRenderedPixels),failed:!!fit.failed};
 		}),keys:[layout.prototypeKey,layout.rulesKey]};
 	}
 	async function redrawBatchText() {
@@ -2117,7 +2120,7 @@
 		});
 	}
 
-	async function prepareBatchCard(job, face, audit) {
+	async function prepareBatchCard(job, face, audit, minimumPt = DEFAULT_BATCH_MINIMUM_PT) {
 		var renderResult = renderResultForFace(job.result, face);
 		renderResult.defaultSetSymbolCode = job.defaultSetSymbolCode;
 		renderResult.defaultArtistCredit = job.defaultArtistCredit;
@@ -2142,14 +2145,14 @@
 		// Work on the fully mapped live text, not the CSV or the saved project.
 		// This also handles alternate faces and numbered rules boxes.
 		if (audit) audit.beforeFits = snapshotConformanceFits();
-		var takePoint = takePointShortFallback(card,renderResult.fields,window.CardTextFitResults);
+		var takePoint = takePointShortFallback(card,renderResult.fields,window.CardTextFitResults,minimumPt);
 		if (takePoint?.changed) await redrawBatchText();
-		var removedFlavor = removeOverLimitFlavor(card.text, window.CardTextFitResults);
+		var removedFlavor = removeOverLimitFlavor(card.text, window.CardTextFitResults,minimumPt);
 		if (removedFlavor.length) await redrawBatchText();
 		if (takePoint?.changed) {
 			var finalFits = (window.CardTextFitResults || []).filter(function (fit) {return takePoint.keys.includes(fit.key);});
 			renderResult.warnings.push('Take Point: Ability 3 (short reminder) replaced Ability after ' +
-				takePoint.triggered.map(function (fit) {return fit.label + ' needed −' + fit.reduction + ' px' + (fit.failed ? ' (overflow)' : '');}).join('; ') +
+				takePoint.triggered.map(function (fit) {return fit.label + ' needed −' + fit.reduction + ' px' + (Number.isFinite(fit.printPt) ? ' ('+fit.printPt.toFixed(3)+' pt)' : '') + (fit.failed ? ' (overflow)' : '');}).join('; ') +
 				'. Final fit: ' + finalFits.map(function (fit) {return (fit.label||fit.key) + ' −' + fit.reduction + ' px' + (fit.failed ? ' (overflow)' : '');}).join('; ') + '.');
 		} else if (takePoint?.missingShort) {
 			renderResult.warnings.push('Take Point: full reminder exceeded fit limit, but Ability 3 was blank or identical; full reminder retained.');
@@ -2169,20 +2172,8 @@
 
 	// Estimate nominal printed font size at standard 2.5 × 3.5 inch trim.
 	// Use the actual render height, not CSS pixels or the production reduction.
-	function conformanceBodyField(key, field) {
-		if (!field || field.hidden || field.manaCost) return false;
-		var role = cardTextSemanticRole(field, key);
-		if (role) return role === 'rules';
-		var name = [key, field.name, field.csvFieldLabel].filter(Boolean).join(' ');
-		return numberedAbilityFieldIndex(key, field) > 0 ||
-			/(?:dungeonRoom|\broom\s*\d+|\b(?:ability|rules|levelup|loot\s*box|take\s*point|chapter|embark)\b)/i.test(name) ||
-			(!field.oneLine && /plantin/i.test(String(field.font || '')));
-	}
-	function conformancePrintPoints(pixels) {
-		var height = Number(card.height), width = Number(card.width);
-		return Number.isFinite(pixels) && pixels > 0 && height > 0 && width > 0
-			? pixels * (width > height ? 180 : 252) / height : null;
-	}
+	function conformanceBodyField(key, field) { return cardTextIsBodyField(key,field); }
+	function conformancePrintPoints(pixels) { return cardTextPrintPoints(pixels); }
 	function conformancePrintSize(fits, checks) {
 		if (checks.some(function (check) {return check.area === 'Template / mapped content' && check.state === 'FAIL';}))
 			return {status:'unknown',reason:'Template content could not be fully verified.'};
@@ -2232,7 +2223,7 @@
 		var expectedArt = String(expectedFields?.artUrl || expectedFields?.artFile || '').trim();
 		var template = expectedFields?.template || [expectedFields?.frameType,expectedFields?.frameVariant].filter(Boolean).join(' / ') || 'Captured template';
 		try {
-			var prepared = await prepareBatchCard(entry.job, entry.face, audit);
+			var prepared = await prepareBatchCard(entry.job, entry.face, audit, limit);
 			warnings = prepared.warnings;
 		} catch (error) {
 			add('Layout / render', 'FAIL', error.message || String(error));
@@ -2344,9 +2335,7 @@
 	function detailedConformanceReport(records, totalCards, limit) {
 		var failed = records.filter(function (record) {return !record.passed;});
 		var retryable = failed.filter(function (record) {return record.retryable;});
-		var largest = retryable.reduce(function (max, record) {
-			return record.failures.reduce(function (value, fit) {return Math.max(value, fit.reduction);}, max);
-		}, 0);
+		var smallest = Math.min(...retryable.flatMap(function(record) {return record.failures.map(function(fit){return fit.printPt;});}));
 		var lines = ['CardConjurer CSV Conformance Report', 'Generated: ' + new Date().toLocaleString(), '',
 			'SUMMARY', '-------', 'Card faces checked or attempted: ' + totalCards,
 			'Passed: ' + (totalCards - failed.length), 'Failed: ' + failed.length,
@@ -2354,9 +2343,9 @@
 			'Faces with flavor removed: ' + records.filter(function (record) {return record.removedFlavor.length;}).length,
 			'Take Point faces using full reminder: ' + records.filter(function (record) {return record.takePointVersion === 'full';}).length,
 			'Take Point faces using short reminder (Ability 3): ' + records.filter(function (record) {return record.takePointVersion === 'short';}).length,
-			'Production reduction limit: −' + limit + ' px; flavor removed when reduction reaches or exceeds ' + FLAVOR_REMOVAL_REDUCTION + ' px',
+			'Production minimum printed body text: ' + limit + ' pt; flavor removed or Take Point shortened when body text falls below this minimum or overflows',
 			'Font-size-only retry candidates: ' + retryable.length,
-			'Largest required retry reduction: ' + (retryable.length ? '−' + largest + ' px' : 'None'),
+			'Smallest required retry point size: ' + (retryable.length ? smallest.toFixed(3) + ' pt' : 'None'),
 			'No PNG or ZIP files generated. CSV and saved templates are unchanged.',
 			'Asset checks verify loaded images and placement, not the artistic correctness or pixel-level visibility of their content.', '',
 			].concat(conformancePrintSummary(records), ['', 'FAILURES BY CHECK', '-----------------']);
@@ -2377,7 +2366,7 @@
 			});
 			record.failures.forEach(function (fit) {
 				lines.push('  Text / ' + fit.field + ': ' + textFailureReason(fit) +
-					(fit.overLimit ? '; ' + (fit.reduction-fit.limit) + ' px beyond limit' : '') +
+					(fit.overLimit ? '; ' + (fit.limit-fit.printPt).toFixed(3) + ' pt below minimum' : '') +
 					(fit.failed ? '; exact further reduction unknown' : ''));
 			});
 		});
@@ -2392,11 +2381,11 @@
 				var before = record.beforeFits.find(function (item) {return item.key === fit.key;});
 				var removed = record.removedFlavor.some(function (item) {return item.key === fit.key;});
 				lines.push('    ' + (fit.label || fit.key) + ' [' + fit.key + ']: ' +
-					(before ? 'initial −' + before.reduction + ' px' + (before.failed ? ' (overflow)' : '') + '; ' : '') +
+					(before ? 'initial −' + before.reduction + ' px' + (Number.isFinite(before.printPt) ? ' (' + before.printPt.toFixed(3) + ' pt)' : '') + (before.failed ? ' (overflow)' : '') + '; ' : '') +
 					(removed ? 'flavor removed; ' : '') + 'final −' + fit.reduction + ' px; ' +
 					(fit.failed ? 'OVERFLOW at smallest available size; additional reduction unknown' :
-					fit.reduction > limit ? 'FAIL — ' + (fit.reduction-limit) + ' px beyond limit' : 'PASS — ' + (limit-fit.reduction) + ' px remaining') +
-					(fit.bodyField && Number.isFinite(fit.printPt) ? '; printed minimum ' + fit.printPt.toFixed(3) + ' pt' : '') +
+					fit.bodyField && Number.isFinite(fit.printPt) ? (fit.printPt < limit ? 'FAIL — ' + (limit-fit.printPt).toFixed(3) + ' pt below minimum' : 'PASS — ' + (fit.printPt-limit).toFixed(3) + ' pt above minimum') : 'No printed body-word size threshold') +
+					(Number.isFinite(fit.printPt) ? '; printed minimum ' + fit.printPt.toFixed(3) + ' pt' : '') +
 					(fit.obstacles.length ? '; constrained by ' + fit.obstacles.join(', ') : ''));
 			});
 			record.warnings.forEach(function (warning) {lines.push('  Note: ' + warning);});
@@ -2436,37 +2425,35 @@
 	}
 
 	function currentMinimumTextFailures(identity, limit) {
-		return (Array.isArray(window.CardTextFitResults) ? window.CardTextFitResults : [])
-			.filter(function (fit) { return fit && (fit.failed || fit.reduction > limit); })
-			.map(function (fit) {
-				return Object.assign({}, identity, {
-					field:fit.label || fit.key || 'Text field',
-					reduction:fit.reduction || 0,
-					limit:limit,
-					failed:!!fit.failed,
-					overLimit:fit.reduction > limit,
-					obstacles:Array.isArray(fit.obstacles) ? fit.obstacles.slice() : []
-				});
-			});
+		var fits = snapshotConformanceFits(), byKey = new Map(fits.map(function(fit){return [fit.key,fit];}));
+		return Object.keys(card.text || {}).flatMap(function(key) {
+			var field=card.text[key], fit=byKey.get(key);
+			if (field.hidden || !String(field.text||'').trim()) return [];
+			var body=conformanceBodyField(key,field), words=String(field.text||'').replace(/{[^{}]*}/g,'').trim() || /{ruby:/i.test(field.text);
+			var unmeasured=!fit || (body && words && !Number.isFinite(fit.printPt));
+			var overLimit=!!(fit && body && Number.isFinite(fit.printPt) && fit.printPt < limit);
+			if (!unmeasured && !overLimit && !fit?.failed) return [];
+			return [Object.assign({},identity,{field:fit?.label || field.name || key,reduction:fit?.reduction || 0,
+				limit:limit,printPt:fit?.printPt ?? null,failed:!!fit?.failed,overLimit:overLimit,unmeasured:unmeasured,obstacles:fit?.obstacles || []})];
+		});
 	}
 
 	function textFailureReason(failure) {
 		if (failure.failed) return failure.obstacles.length
 			? 'still overlaps ' + failure.obstacles.join(' and ') + ' at the smallest available size'
 			: 'still exceeds its text box at the smallest available size';
-		return 'needs −' + failure.reduction + ' px; limit −' + failure.limit + ' px';
+		if (failure.unmeasured) return 'rendered text size could not be verified';
+		return 'needs −' + failure.reduction + ' px; printed ' + failure.printPt.toFixed(3) + ' pt; minimum ' + failure.limit + ' pt';
 	}
 
 	function isRetryableTextFailure(failures) {
 		return failures.length > 0 && failures.every(function (failure) {
-			return failure.overLimit && !failure.failed;
+			return failure.overLimit && !failure.failed && !failure.unmeasured;
 		});
 	}
 
-	function askBatchRetry(retryEntries, textFailures, otherFailures, exportedImages) {
-		var maximum = Math.max.apply(null, retryEntries.map(function (entry) {
-			return Math.max.apply(null, entry.failures.map(function (failure) { return failure.reduction; }));
-		}));
+	function askBatchRetry(retryEntries, textFailures, otherFailures, exportedImages, originalMinimum) {
+		var minimum = Math.min(...retryEntries.flatMap(function(entry){return entry.failures.map(function(failure){return failure.printPt;});}));
 		return new Promise(function (resolve) {
 			var dialog = document.createElement('dialog');
 			dialog.style.cssText = 'max-width:min(560px,90vw);max-height:85vh;overflow:auto;padding:24px;color:CanvasText;background:Canvas;border:1px solid #888;border-radius:8px;';
@@ -2474,19 +2461,20 @@
 			title.textContent = 'Batch complete — retry font-size failures?';
 			var summary = document.createElement('p');
 			summary.textContent = exportedImages + ' image(s) exported. ' + retryEntries.length +
-				' image(s) can be retried with a larger font adjustment. Largest required reduction: ' + maximum +
-				' px (original limit: ' + DEFAULT_BATCH_REDUCTION + ' px). Other errors will remain skipped.';
+				' image(s) can be retried with a smaller printed font. Smallest required size: ' + minimum.toFixed(3) +
+				' pt (original minimum: ' + originalMinimum + ' pt). Other errors will remain skipped.';
 			var form = document.createElement('form');
 			var label = document.createElement('label');
-			label.textContent = 'New maximum font-size reduction (px)';
+			label.textContent = 'New minimum printed body-text size (pt)';
 			label.htmlFor = 'csv-retry-font-limit';
 			var input = document.createElement('input');
 			input.id = label.htmlFor;
 			input.type = 'number';
-			input.min = DEFAULT_BATCH_REDUCTION + 1;
-			input.step = 1;
+			input.min = 0.001;
+			input.max = originalMinimum;
+			input.step = 0.001;
 			input.required = true;
-			input.value = maximum;
+			input.value = Math.max(0.001, Math.floor(minimum*1000)/1000);
 			input.style.cssText = 'display:block;margin:8px 0 16px;width:120px;';
 			var details = document.createElement('details');
 			var heading = document.createElement('summary');
@@ -2523,7 +2511,7 @@
 			form.addEventListener('submit', function (event) {
 				event.preventDefault();
 				var limit = Number(input.value);
-				if (Number.isSafeInteger(limit) && limit > DEFAULT_BATCH_REDUCTION) finish(limit);
+				if (Number.isFinite(limit) && limit > 0 && limit < originalMinimum) finish(limit);
 			});
 			skip.addEventListener('click', function () { finish(null); });
 			dialog.addEventListener('cancel', function (event) { event.preventDefault(); finish(null); });
@@ -2532,16 +2520,16 @@
 		});
 	}
 
-	function askBatchSetup(totalCards) {
+	function askBatchSetup(totalCards, conformanceOnly) {
 		return new Promise(function (resolve) {
 			var dialog = document.createElement('dialog');
 			dialog.style.cssText = 'max-width:min(520px,90vw);max-height:85vh;overflow:auto;padding:24px;color:CanvasText;background:Canvas;border:1px solid #888;border-radius:8px;';
 			dialog.setAttribute('aria-labelledby', 'csv-batch-setup-title');
 			var title = document.createElement('h2');
 			title.id = 'csv-batch-setup-title';
-			title.textContent = 'Batch export setup';
+			title.textContent = conformanceOnly ? 'Conformance batch setup' : 'Batch export setup';
 			var summary = document.createElement('p');
-			summary.textContent = totalCards + ' card image(s) queued for export. Front and back faces count as separate images.';
+			summary.textContent = totalCards + ' card face(s) queued. Front and back faces count separately.';
 			var form = document.createElement('form');
 			var checkboxLabel = document.createElement('label');
 			checkboxLabel.style.cssText = 'display:flex;align-items:center;gap:8px;margin:16px 0;';
@@ -2587,7 +2575,17 @@
 			cancel.type = 'button';
 			cancel.textContent = 'Cancel';
 			actions.append(start, cancel);
-			form.append(checkboxLabel, sizeLabel, input, estimate, actions);
+			var ptLabel = document.createElement('label');
+			ptLabel.textContent = 'Minimum printed body-text size (pt)';
+			ptLabel.htmlFor = 'csv-batch-minimum-pt';
+			var ptInput = document.createElement('input');
+			ptInput.id = ptLabel.htmlFor;
+			ptInput.type = 'number'; ptInput.min = 0.001; ptInput.step = 0.001; ptInput.required = true;
+			ptInput.value = DEFAULT_BATCH_MINIMUM_PT;
+			ptInput.style.cssText = 'display:block;margin:8px 0 12px;width:140px;';
+			form.append(ptLabel, ptInput);
+			if (!conformanceOnly) form.append(checkboxLabel, sizeLabel, input, estimate);
+			form.append(actions);
 			dialog.append(title, summary, form);
 			function finish(value) {
 				dialog.close();
@@ -2597,8 +2595,10 @@
 			form.addEventListener('submit', function (event) {
 				event.preventDefault();
 				var size = Number(input.value);
-				if (!checkbox.checked) finish({stageSize:null});
-				else if (Number.isSafeInteger(size) && size >= 1 && size <= totalCards) finish({stageSize:size});
+				var minimumPt = Number(ptInput.value);
+				if (!Number.isFinite(minimumPt) || minimumPt <= 0) return;
+				if (conformanceOnly || !checkbox.checked) finish({stageSize:null,minimumPt:minimumPt});
+				else if (Number.isSafeInteger(size) && size >= 1 && size <= totalCards) finish({stageSize:size,minimumPt:minimumPt});
 			});
 			cancel.addEventListener('click', function () { finish(null); });
 			dialog.addEventListener('cancel', function (event) { event.preventDefault(); finish(null); });
@@ -2621,7 +2621,7 @@
 		return stages;
 	}
 
-	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize, conformance) {
+	function batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize, minimumPt, conformance) {
 		var lines = [
 			conformance ? 'CardConjurer CSV Conformance Report' : 'CardConjurer CSV Batch Export Report',
 			'Generated: ' + new Date().toLocaleString(),
@@ -2629,6 +2629,7 @@
 			'Summary',
 			'-------',
 			'CSV card images checked: ' + totalCards,
+			'Minimum printed body text: ' + minimumPt + ' pt',
 			(conformance ? 'Images passing checks: ' : 'Images exported: ') + exportedImages,
 			(conformance ? 'Images failing checks: ' : 'Images skipped: ') + (totalCards - exportedImages),
 			''
@@ -2636,9 +2637,9 @@
 
 		if (conformance) {
 			lines.push('No PNG images or ZIP files were generated.',
-				'Default font-size reduction limit: ' + DEFAULT_BATCH_REDUCTION + ' px',
+				'Minimum printed body text: ' + minimumPt + ' pt',
 				'Font-size retry candidates: ' + conformance.count,
-				'Largest required retry reduction: ' + (conformance.count ? conformance.maximum + ' px' : 'None'), '');
+				'Smallest required retry point size: ' + (conformance.count ? conformance.minimum + ' pt' : 'None'), '');
 		}
 		if (stageSize) {
 			lines.push('Staged batch', '------------',
@@ -2648,9 +2649,9 @@
 
 		if (retrySummary) {
 			lines.push('Font-size retry', '---------------',
-				'Original maximum reduction: ' + DEFAULT_BATCH_REDUCTION + ' px',
-				'Largest required reduction among retryable images: ' + retrySummary.maximum + ' px',
-				'Retry limit: ' + (retrySummary.limit === null ? 'declined' : retrySummary.limit + ' px'),
+				'Original minimum printed body text: ' + minimumPt + ' pt',
+				'Smallest required printed size among retryable images: ' + retrySummary.minimum.toFixed(3) + ' pt',
+				'Retry limit: ' + (retrySummary.limit === null ? 'declined' : retrySummary.limit + ' pt'),
 				'Images recovered: ' + retrySummary.recovered + ' of ' + retrySummary.count, '');
 		}
 
@@ -2809,6 +2810,7 @@
 		var exportedZipCount = 0;
 		var retrySummary = null;
 		var stageSize = null;
+		var minimumPt = DEFAULT_BATCH_MINIMUM_PT;
 
 		async function runPass(passEntries, limit, isRetry) {
 			var retryEntries = [];
@@ -2849,7 +2851,7 @@
 							continue;
 						}
 						try {
-							var prepared = await prepareBatchCard(entry.job, entry.face);
+							var prepared = await prepareBatchCard(entry.job, entry.face, null, minimumPt);
 							var failures = currentMinimumTextFailures(identity, limit);
 							if (failures.length) {
 								preflight.failures.push.apply(preflight.failures, failures);
@@ -2860,13 +2862,13 @@
 							var warnings = prepared.warnings.slice();
 							if (!failures.length) {
 								warnings.push(...(window.CardTextCollisionWarnings || []).filter(function (warning) {
-									return !/CSV production limit is −27 px\.$/.test(warning);
+									return !/CSV minimum printed body text is /.test(warning);
 								}));
 							}
 							prepared.removedFlavor.forEach(function (removal) {
 									var fitted = (window.CardTextFitResults || []).find(function (fit) { return fit.key === removal.key; });
 									warnings.push(removal.field + ': flavor text removed automatically (original reduction −' +
-										removal.reduction + ' px; threshold −' + FLAVOR_REMOVAL_REDUCTION + ' px or unresolved overflow' +
+										removal.reduction + ' px' + (Number.isFinite(removal.printPt) ? ' ('+removal.printPt.toFixed(3)+' pt)' : '') + '; threshold ' + minimumPt + ' pt or unresolved overflow' +
 										(fitted ? '; new reduction −' + fitted.reduction + ' px' : '') + ').');
 								});
 							if (warnings.length) {
@@ -2912,14 +2914,16 @@
 		}
 
 		try {
-			if (!conformanceOnly) {
-				status.textContent = 'Configure the batch export.';
-				var setup = await askBatchSetup(totalCards);
+			{
+				status.textContent = 'Configure the batch.';
+				var setup = await askBatchSetup(totalCards, conformanceOnly);
 				if (!setup) {
 					status.textContent = 'Batch export canceled.';
 					return;
 				}
 				stageSize = setup.stageSize;
+				minimumPt = setup.minimumPt;
+				window.CardTextProductionMinimumPt = minimumPt;
 			}
 			if (usesFolderPicker) {
 				try {
@@ -2934,21 +2938,19 @@
 					usesFolderPicker = false;
 				}
 			}
-			var retryEntries = await runPass(entries, DEFAULT_BATCH_REDUCTION, false);
+			var retryEntries = await runPass(entries, minimumPt, false);
 			if (conformanceOnly) {
-				var reportText = detailedConformanceReport(conformanceRecords, totalCards, DEFAULT_BATCH_REDUCTION);
+				var reportText = detailedConformanceReport(conformanceRecords, totalCards, minimumPt);
 				downloadBlob(new Blob([reportText], {type:'text/plain;charset=utf-8'}), 'CSV Conformance Report.txt');
 				status.textContent = 'Conformance complete: ' + exportedImages + ' passed, ' + (totalCards - exportedImages) + ' failed. See CSV Conformance Report.txt. No images exported.';
 				return;
 			}
 			if (retryEntries.length) {
-				var maximum = Math.max.apply(null, retryEntries.map(function (entry) {
-					return Math.max.apply(null, entry.failures.map(function (failure) { return failure.reduction; }));
-				}));
+				var minimum = Math.min(...retryEntries.flatMap(function(entry){return entry.failures.map(function(failure){return failure.printPt;});}));
 				status.textContent = 'Initial batch complete. ' + exportedImages + ' exported; ' + retryEntries.length + ' font-size retry candidate(s).';
 				var limit = await askBatchRetry(retryEntries, preflight.failures,
-					preflight.validationFailures.concat(failedCards), exportedImages);
-				retrySummary = {maximum:maximum, limit:limit, recovered:0, count:retryEntries.length};
+					preflight.validationFailures.concat(failedCards), exportedImages, minimumPt);
+				retrySummary = {minimum:minimum, limit:limit, recovered:0, count:retryEntries.length};
 				if (limit !== null) {
 					var retryIdentities = new Set(retryEntries.map(function (entry) {
 						return entry.identity.rowIndex + ':' + entry.identity.faceKey;
@@ -2967,7 +2969,7 @@
 			var hasReportContent = preflight.failures.length || preflight.validationFailures.length ||
 				failedCards.length || warningCards.length || retrySummary || stageSize;
 			if (hasReportContent) {
-				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize);
+				var reportText = batchExportReport(preflight, failedCards, warningCards, exportedImages, totalCards, retrySummary, stageSize, minimumPt);
 				var reportBlob = new Blob([reportText], {type:'text/plain;charset=utf-8'});
 				var reportName = 'CSV Batch Export Report.txt';
 				if (usesFolderPicker && directoryHandle) {
