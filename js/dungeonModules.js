@@ -28,7 +28,7 @@
 				var pixels=nc.getImageData(x,y,pw,ph).data,hash=2166136261;for(var i=0;i<pixels.length;i++)hash=Math.imul(hash^pixels[i],16777619);nativeStamp.push(hash);
 			});
 		}
-		var key=JSON.stringify([nativeStamp,card.width,card.height,material,[material.top.anchor,material.bottom.anchor,material.left?.anchor,material.right?.anchor],segments,cornerModel?.paths]);
+		var key=JSON.stringify([!!card.csvEmbarkLayout,nativeStamp,card.width,card.height,material,[material.top.anchor,material.bottom.anchor,material.left?.anchor,material.right?.anchor],segments,cornerModel?.paths]);
 		if(wallRasterCache.has(key)){context.drawImage(wallRasterCache.get(key),0,0);return true;}
 		var placement=material.samplePlacement||material.placement;
 		var bottom=Math.max(...modules().map(r=>r.bounds.y+r.bounds.height))*card.height,left=Math.min(...modules().map(r=>r.bounds.x))*card.width,right=Math.max(...modules().map(r=>r.bounds.x+r.bounds.width))*card.width;
@@ -55,6 +55,14 @@
 		}});
 		shape.fillStyle='#fff';cornerModel?.nodes.forEach(function(n){if(Object.keys(n.arms).length<2||!(/^(square|t-)/.test(n.settings.style)))return;var hp=profileAt(true,n.x,n.y),vp=profileAt(false,n.x,n.y);shape.fillRect(n.x-vp.anchor*unit(false),n.y-hp.anchor*unit(true),vp.length*unit(false),hp.length*unit(true));});
 		var coverage=shape.getImageData(0,0,canvas.width,canvas.height),output=shape.createImageData(canvas.width,canvas.height),data=coverage.data,w=canvas.width,h=canvas.height,limit=Math.ceil(Math.max(...widths))+2;
+		// Adjacent butt-ended paths can leave a single antialiased seam where
+		// a T arm meets its run. Close only pixels surrounded on opposite sides.
+		if(card.csvEmbarkLayout){
+			for(let i=w*4+7;i<data.length-w*4-4;i+=4){
+				if(data[i]&&data[i]<255&&((data[i-4]===255&&data[i+4]===255)||
+					(data[i-w*4]===255&&data[i+w*4]===255)))data[i]=255;
+			}
+		}
 		// Existing frame strokes continue through these two junctions. Include
 		// that continuation when shading, without painting another capped stub.
 		nativeJoins.forEach(function(join){var n=join.node,p=profileAt(join.horizontal,n.x,n.y),u=unit(join.horizontal),reach=n.radius+limit*2;if(join.horizontal)shape.fillRect(n.x-reach,n.y-p.anchor*u,reach*2,p.length*u);else shape.fillRect(n.x-p.anchor*u,n.y-reach,p.length*u,reach*2);});
@@ -74,6 +82,10 @@
 			}
 			if(count*sy>outlineDepth){outlineDepth=count*sy;outlineColor=last;}
 		});});
+		// A stock strip includes its own black rim. Use the union silhouette
+		// for the rim once, with the same depth on both axes and inside turns.
+		const uniformRim=card.csvEmbarkLayout&&outlineDepth>0;
+		if(uniformRim)outlineDepth=Math.max(1,Math.round(3*card.height/2814));
 		var horizontalTables=new Map(),verticalTables=new Map();[material.top,material.bottom].forEach(function(p){horizontalTables.set(p,table(p,true));});[material.left,material.right].filter(Boolean).forEach(function(p){verticalTables.set(p,table(p,false));});
 		for(var y=0;y<h;y++){var hp=profileAt(true,0,y),ht=horizontalTables.get(hp);for(var x=0;x<w;x++){var i=(y*w+x)*4;if(!data[i+3])continue;
 			var vp=profileAt(false,x,y),dt=distance(x,y,0,-1)/sy,db=distance(x,y,0,1)/sy,dl=distance(x,y,-1,0)/sx,dr=distance(x,y,1,0)/sx;
@@ -82,6 +94,9 @@
 			fraction=dl/Math.max(.5,vp.anchor);if(fraction<best){best=fraction;profile=vp;depth=dl;side=0;position=y;span=h;lookup=verticalTables.get(vp)||table(vp,false);}
 			fraction=dr/Math.max(.5,vp.length-vp.anchor);if(fraction<best){profile=vp;depth=dr;side=1;position=y;span=h;lookup=verticalTables.get(vp)||table(vp,false);}
 			depth=Math.min(depth,side?profile.length-profile.anchor-.5:profile.anchor-.5);var index=side?profile.length-1-Math.floor(depth):Math.floor(depth),j=(Math.max(0,Math.min(profile.length-1,index))*span+position)*4;
+			if(uniformRim&&depth<profile.length*.3){
+				j=(Math.floor(profile.length/2)*span+position)*4;
+			}
 			output.data[i]=lookup[j];output.data[i+1]=lookup[j+1];output.data[i+2]=lookup[j+2];output.data[i+3]=data[i+3]*lookup[j+3]/255;
 			if(outlineDepth){
 				var boundary=Math.min(dt*sy,db*sy,dl*sx,dr*sx);
@@ -101,7 +116,7 @@
 		shape.putImageData(output,0,0);
 		// Carry the art-side lower outline through the entire final-row boundary,
 		// including the arms of the T; each doorway remains an opening.
-		if(envelope&&material.underline){var y=envelope.footerTop*card.height,p=material.top,u=unit(true),depth=material.underline.depth*u;shape.strokeStyle=material.underline.color;shape.lineWidth=depth;shape.lineCap='butt';
+		if(!card.csvEmbarkLayout&&envelope&&material.underline){var y=envelope.footerTop*card.height,p=material.top,u=unit(true),depth=material.underline.depth*u;shape.strokeStyle=material.underline.color;shape.lineWidth=depth;shape.lineCap='butt';
 			segments.filter(function(s){return s.axis==='horizontal'&&near(s.position,y);}).forEach(function(s){var start=s.start,end=s.end;if(near(start,left))start+=((material.left?.length||0)-(material.left?.anchor||0))*unit(false);if(near(end,envelope.right*card.width))end-=(material.right?.anchor||0)*unit(false);if(end>start){shape.beginPath();shape.moveTo(start,y+material.underline.offset*u);shape.lineTo(end,y+material.underline.offset*u);shape.stroke();}});
 		}
 		// The composed frame already contains the correctly colored native
@@ -535,6 +550,31 @@
 		card.artBounds={x:p.x,y:p.top,width:left-p.x,height:fixed-p.top};
 		return {target,span,pairs,previous};
 	}
+	// Re-map the stock L-shaped Embark texture at composition time. Leave the
+	// native frame untouched for wall sampling, theme changes and saved projects.
+	function drawEmbarkFrame(ctx,frame){
+		const p=card.dungeonPipelineEnvelope;
+		if(!card.csvEmbarkLayout||card.version!=='dungeonModules'||!p)return false;
+		const ox=scaleX(0),oy=scaleY(0),w=card.width,h=card.height;
+		const x=v=>ox+Math.round(v*w),y=v=>oy+Math.round(v*h);
+		const left=x(p.x),top=y(p.top),right=x(p.right),bottom=y(p.bottom);
+		const divider=x(p.artDivider),footer=y(p.footerTop);
+		if(!(left<divider&&divider<right&&top<footer&&footer<bottom))return false;
+		// Retain the outer pipeline and its corners. Cut the old background
+		// out of the art window instead of painting over the illustration.
+		const ix=Math.round(w*.005),iy=Math.round(h*.0045);
+		const l=left+ix,t=top+iy,r=right-ix,b=bottom-iy;
+		const srcX=x(.52),srcY=y(.722);
+		if(srcX>=r||srcY>=b||divider>=r||footer>=b)return false;
+		ctx.save();
+		ctx.beginPath();ctx.rect(0,0,frame.width,frame.height);
+		ctx.rect(l,t,r-l,b-t);ctx.clip('evenodd');
+		ctx.drawImage(frame,0,0);
+		ctx.restore();
+		ctx.drawImage(frame,srcX,t,r-srcX,srcY-t,divider,t,r-divider,footer-t);
+		ctx.drawImage(frame,l,srcY,r-l,b-srcY,l,footer,r-l,b-footer);
+		return true;
+	}
 	function centerEmbarkArt(data,image){
 		if(!data.csvEmbarkLayout||!image?.width||!image.height)return;
 		const b=data.artBounds,w=b.width*data.width,h=b.height*data.height;
@@ -897,5 +937,5 @@
 		refresh();
 	}
 	function remove(roomId) { var before=snapshot(),index=modules().findIndex(function(room){return room.id===roomId;});if(index<0)return;var room=modules().splice(index,1)[0];delete card.text[room.textKey];selectedId=modules()[Math.min(index,modules().length-1)]?.id||'';loadTextOptions(card.text,true);render();commit(before,'Delete dungeon room'); }
-	window.DungeonModules={centerEmbarkArt,fitReason:()=>fitReasons.get(card)||'',capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setAlignment:setAlignment,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,drawDoorMarkers:drawDoorMarkers,toGrid:toGrid,grid:grid};
+	window.DungeonModules={drawEmbarkFrame,centerEmbarkArt,fitReason:()=>fitReasons.get(card)||'',capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setAlignment:setAlignment,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,drawDoorMarkers:drawDoorMarkers,toGrid:toGrid,grid:grid};
 })();
