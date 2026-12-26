@@ -2781,6 +2781,22 @@
 		showCSVPreviewStatus(selectedResult,prepared.renderResult,restoreFace,rowIndex);
 	}
 
+	function batchFaceCanvas(data,result) {
+		var source=cardImageExportCanvas();
+		var boss=data.version==='battle' && (data.bossFrameSettings ||
+			/boss/i.test(result?.appliedTemplateName || result?.fields?.template || '') ||
+			(data.frames||[]).some(frame=>/\bboss\b|\bbattle\s+(?:pipeline|pinline)/i.test(frame.name||'')));
+		if(!boss)return source;
+		// Reverse the normal export orientation without touching the editor canvas.
+		var output=document.createElement('canvas');
+		output.width=source.width;
+		output.height=source.height;
+		var ctx=output.getContext('2d');
+		ctx.setTransform(-1,0,0,-1,output.width,output.height);
+		ctx.drawImage(source,0,0);
+		return output;
+	}
+
 	function batchMarginCanvas(source,extension,data) {
 		// cardImageExportCanvas has already rotated landscape faces to portrait.
 		if (!extension) return source;
@@ -2966,7 +2982,7 @@
 									// Test for a tainted canvas without encoding or saving any PNG.
 									cardCanvas.getContext('2d').getImageData(0, 0, 1, 1);
 								} else {
-									var pngBlob = await canvasToBlob(batchMarginCanvas(cardImageExportCanvas(),extension,card));
+									var pngBlob = await canvasToBlob(batchMarginCanvas(batchFaceCanvas(card,prepared.renderResult),extension,card));
 									zip.file(identity.imageName, pngBlob);
 								}
 								addedCards++;
