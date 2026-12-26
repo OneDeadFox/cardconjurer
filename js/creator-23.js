@@ -3033,7 +3033,8 @@ function drawCardTextFitIndicators() {
 	// Preview overlay only: cardCanvas remains clean for PNG/JPEG and CSV export.
 	const results = cardTextFitResults.filter(fit => {
 		const field = card.text[fit.key];
-		return field && !field.hidden && !['mana', 'pt', 'rarity'].includes(cardTextSemanticRole(field, fit.key));
+		return cardTextHasVisibleContent(field) && (Number.isFinite(fit.printPt) || fit.failed ||
+			(fit.reduction > 0 && !field.manaCost && String(field.text).replace(/{[^{}]*}/g, '').trim()));
 	});
 	previewContext.save();
 	const fontSize = Math.max(11, Math.round(previewCanvas.width / 65));
@@ -3042,13 +3043,15 @@ function drawCardTextFitIndicators() {
 	let x = 5, y = 5;
 	results.forEach(fit => {
 		const label = ({title:'Name', type:'Type line', rules:'Ability'})[fit.key] || fit.label;
-		const text = label + ': −' + fit.reduction;
-		const width = previewContext.measureText(text).width + 12;
+		const adjustment = fit.reduction ? '−' + fit.reduction : '0';
+		const points = Number.isFinite(fit.printPt) ? fit.printPt.toFixed(3) + ' pt' : 'pt unavailable';
+		const text = (label || fit.key) + ': ' + adjustment + ' px  ·  ' + points;
+		const width = Math.min(previewCanvas.width - 10, Math.ceil(previewContext.measureText(text).width) + 12);
 		if (x + width > previewCanvas.width && x > 5) { x = 5; y += fontSize + 10; }
 		previewContext.fillStyle = fit.overLimit || fit.failed ? '#a62030' : '#16352e';
 		previewContext.fillRect(x, y, width, fontSize + 6);
 		previewContext.fillStyle = '#ffffff';
-		previewContext.fillText(text, x + 6, y + 3);
+		previewContext.fillText(text, x + 6, y + 3, width - 12);
 		x += width + 5;
 	});
 	previewContext.restore();
