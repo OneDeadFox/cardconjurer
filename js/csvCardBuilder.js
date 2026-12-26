@@ -2218,6 +2218,13 @@
 		// Remove stale warnings from the initial render; the final fit replaces them.
 		renderResult.warnings = renderResult.warnings.filter(function(warning){return !originalFitWarnings.includes(warning);});
 		var fitting = await fitMappedCardText(renderResult,minimumPt);
+		if(card.csvEmbarkLayout && window.DungeonModules?.centerEmbarkArt && typeof art!=='undefined'){
+			DungeonModules.centerEmbarkArt(card,art);
+			setInputValue('#art-x',card.artX*card.width);
+			setInputValue('#art-y',card.artY*card.height);
+			setInputValue('#art-zoom',card.artZoom*100);
+			setInputValue('#art-rotate',0);
+		}
 		renderResult.textFitting = fitting;
 		if (typeof drawCard === 'function') drawCard();
 		if (audit) {
