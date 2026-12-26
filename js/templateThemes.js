@@ -134,7 +134,10 @@
  function unlink(frame){delete frame.templateTheme;}
  async function stockArtwork(frame,data,choice,recipe){
   if(['native','class','legacyRegular'].includes(recipe.kind))return wholeStockArtwork(frame,data,choice,recipe);
-  if(recipe.kind==='colorAsset'){const suffix=recipe.source.match(/([WUBRGMALC])\.png$/i)[1];const variants=Object.fromEntries([choice.left,choice.right].filter(Boolean).map(color=>[color,{src:recipe.source.replace(/[WUBRGMALC]\.png$/i,(suffix===suffix.toUpperCase()?color.toUpperCase():color)+'.png')} ]));return{src:await compose({name:frame.name,variants},{side:'full'},choice,data,frame),masks:copy(frame.masks||[])};}
+  if(recipe.kind==='colorAsset'){const suffix=recipe.source.match(/([WUBRGMALC])\.png$/i)[1];const variants=Object.fromEntries([choice.left,choice.right].filter(Boolean).map(color=>[color,{src:recipe.source.replace(/[WUBRGMALC]\.png$/i,(suffix===suffix.toUpperCase()?color.toUpperCase():color)+'.png')} ]));if(variants.c&&/\/prototype\/regular\/rulesC\.png$/i.test(variants.c.src)){
+    variants.c.src=(await FrameSectionTools.prototypeLayer('c')).toDataURL('image/png');
+   }
+   return{src:await compose({name:frame.name,variants},{side:'full'},choice,data,frame),masks:copy(frame.masks||[])};}
   if(recipe.kind==='pt'){
    const type=String(data.text?.type?.text||'').toLowerCase(),key=choice.left==='m'||choice.right?'m':/[wubrg]/.test(choice.left)?choice.left:/vehicle/.test(type)?'v':/artifact/.test(type)?'a':choice.left==='l'?'c':choice.left;
    const src=recipe.source.replace(/[WUBRGMALCV]\.png$/i,key.toUpperCase()+'.png');await image(src);return{src,masks:copy(frame.masks||[])};
