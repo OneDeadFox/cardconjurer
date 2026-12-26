@@ -177,14 +177,18 @@
  }
  const headerColors=new Map();
  async function tintedStageHeader(frame,key){
-  // Sample the unlettered title bar of the matching stock Class frame.
+  // Single-color title bars are already desaturated. Sample their outer
+  // pinline instead, retaining the existing gold treatment for multicolor.
   if(!headerColors.has(key)){
    const base=await image('/img/frames/class/'+key+'.png');
    const sample=document.createElement('canvas');sample.width=sample.height=1;
    const ctx=sample.getContext('2d');
-   ctx.drawImage(base,base.width*.63,base.height*.066,base.width*.04,base.height*.012,0,0,1,1);
+   const mono=/^[wubrg]$/.test(key);
+   if(mono)ctx.drawImage(base,base.width*.63,base.height*.044,base.width*.04,base.height*.001,0,0,1,1);
+   else ctx.drawImage(base,base.width*.63,base.height*.066,base.width*.04,base.height*.012,0,0,1,1);
    const rgb=Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3));
-   const light=rgb.map(v=>Math.round(255*.48+v*.52));
+   const mix=key==='b' ? .54 : mono ? .62 : .48;
+   const light=key==='w'?[255,249,215]:rgb.map(v=>Math.round(255*mix+v*(1-mix)));
    headerColors.set(key,'rgb('+light.join(',')+')');
   }
   const original=frame.stageHeaderSource||frame.src||'/img/frames/class/header.png';
