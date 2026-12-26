@@ -423,9 +423,11 @@
 	function roomDoorClearance(room,data=card){
 		var b=room.bounds,top=0,bottom=0;
 		var material=pipelineProfile(null,null,data),thickness=material?material.top.length/material.sourceHeight*((material.samplePlacement||material.placement).height||1)*data.height:Math.max(3,data.height*.006);
-		top=bottom=thickness*.5+Math.max(3,data.height*.0015);
+		// Reserve visible space beyond the wall or arrow, even during compact fitting.
+		var gap=data.dungeonAutoFit?Math.ceil(24*data.height/2814):Math.max(3,data.height*.0015);
+		top=bottom=thickness*.5+gap;
 		doorways(data.dungeonModules||[]).forEach(function(door){if(door.axis!=='horizontal'||door.x<b.x||door.x>b.x+b.width)return;
-			var opening=Math.min(data.height*.0381,door.span*data.width*.5),half=Math.min(thickness*1.5,opening*.65)*.4,clearance=half+Math.max(3,data.height*.0015);
+			var opening=Math.min(data.height*.0381,door.span*data.width*.5),half=Math.min(thickness*1.5,opening*.65)*.4,clearance=half+gap+(data.dungeonAutoFit?1:0);
 			if(Math.abs(door.y-b.y)<.001)top=Math.max(top,clearance);
 			if(Math.abs(door.y-b.y-b.height)<.001)bottom=Math.max(bottom,clearance);
 		});
