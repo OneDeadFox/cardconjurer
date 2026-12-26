@@ -2063,10 +2063,14 @@
 	}
 
 	var DEFAULT_BATCH_MINIMUM_PT = 7;
+	const HARD_MINIMUM_PT = 6.5;
+	function productionLimit(value) {
+		return Number.isFinite(value) && value > 0 ? Math.max(HARD_MINIMUM_PT,value) : DEFAULT_BATCH_MINIMUM_PT;
+	}
 	var csvPreviewInProgress = false;
 	function activeCSVMinimumPt() {
 		var value = Number(window.CardTextProductionMinimumPt);
-		return Number.isFinite(value) && value > 0 ? value : DEFAULT_BATCH_MINIMUM_PT;
+		return productionLimit(value);
 	}
 	function fitBelowPrintMinimum(fit, minimumPt) {
 		var pt = conformancePrintPoints(fit.minimumRenderedPixels);
@@ -2405,6 +2409,7 @@
 			'Take Point faces using short reminder (Ability 3): ' + records.filter(function (record) {return record.takePointVersion === 'short';}).length,
 			'Production minimum printed body text: ' + limit + ' pt; flavor removed or Take Point shortened when body text falls below this minimum or overflows',
 			'Fallback priority: Common/Uncommon — flavor first; Rare/Mythic — Take Point first. Try each change alone before combining both.',
+			'Faces below the hard 6.5 pt floor (excluded from retry): ' + failed.filter(record=>record.failures.some(f=>Number.isFinite(f.printPt)&&f.printPt<HARD_MINIMUM_PT)).length,
 			'Font-size-only retry candidates: ' + retryable.length,
 			'Smallest required retry point size: ' + (retryable.length ? smallest.toFixed(3) + ' pt' : 'None'),
 			'No PNG or ZIP files generated. CSV and saved templates are unchanged.',
@@ -2492,6 +2497,7 @@
 	}
 
 	function currentMinimumTextFailures(identity, limit) {
+		limit = productionLimit(limit);
 		var fits = snapshotConformanceFits(), byKey = new Map(fits.map(function(fit){return [fit.key,fit];}));
 		return Object.keys(card.text || {}).flatMap(function(key) {
 			var field=card.text[key], fit=byKey.get(key);
@@ -2500,7 +2506,7 @@
 			var unmeasured=!fit || (body && words && !Number.isFinite(fit.printPt));
 			var overLimit=!!(fit && body && Number.isFinite(fit.printPt) && fit.printPt < limit);
 			if (!unmeasured && !overLimit && !fit?.failed) return [];
-			return [Object.assign({},identity,{field:fit?.label || field.name || key,reduction:fit?.reduction || 0,
+			return [Object.assign({},identity,{body:body,field:fit?.label || field.name || key,reduction:fit?.reduction || 0,
 				roomReason:card.version==='dungeonModules'?window.DungeonModules?.fitReason?.():null,limit:limit,printPt:fit?.printPt ?? null,failed:!!fit?.failed,overLimit:overLimit,unmeasured:unmeasured,obstacles:fit?.obstacles || []})];
 		});
 	}
@@ -2510,12 +2516,12 @@
 			? 'still overlaps ' + failure.obstacles.join(' and ') + ' at the smallest available size'
 			: 'still exceeds its text box at the smallest available size';
 		if (failure.unmeasured) return 'rendered text size could not be verified';
-		return 'needs −' + failure.reduction + ' px; printed ' + failure.printPt.toFixed(3) + ' pt; minimum ' + failure.limit + ' pt'+(failure.roomReason?' (shared font limited by '+failure.roomReason+')':'');
+		return (failure.printPt < HARD_MINIMUM_PT ? 'below 6.5 pt hard minimum, cannot retry; ' : '') + 'needs −' + failure.reduction + ' px; printed ' + failure.printPt.toFixed(3) + ' pt; minimum ' + failure.limit + ' pt'+(failure.roomReason?' (shared font limited by '+failure.roomReason+')':'');
 	}
 
 	function isRetryableTextFailure(failures) {
 		return failures.length > 0 && failures.every(function (failure) {
-			return failure.overLimit && !failure.failed && !failure.unmeasured;
+			return Number.isFinite(failure.printPt) && failure.printPt >= HARD_MINIMUM_PT && failure.overLimit && !failure.failed && !failure.unmeasured;
 		});
 	}
 
@@ -2532,16 +2538,16 @@
 				' pt (original minimum: ' + originalMinimum + ' pt). Other errors will remain skipped.';
 			var form = document.createElement('form');
 			var label = document.createElement('label');
-			label.textContent = 'New minimum printed body-text size (pt)';
+			label.textContent = 'New minimum printed body-text size (pt, minimum 6.5)';
 			label.htmlFor = 'csv-retry-font-limit';
 			var input = document.createElement('input');
 			input.id = label.htmlFor;
 			input.type = 'number';
-			input.min = 0.001;
+			input.min = HARD_MINIMUM_PT;
 			input.max = originalMinimum;
 			input.step = 0.001;
 			input.required = true;
-			input.value = Math.max(0.001, Math.floor(minimum*1000)/1000);
+			input.value = Math.max(HARD_MINIMUM_PT, Math.floor(minimum*1000)/1000);
 			input.style.cssText = 'display:block;margin:8px 0 16px;width:120px;';
 			var details = document.createElement('details');
 			var heading = document.createElement('summary');
@@ -2578,7 +2584,7 @@
 			form.addEventListener('submit', function (event) {
 				event.preventDefault();
 				var limit = Number(input.value);
-				if (Number.isFinite(limit) && limit > 0 && limit < originalMinimum) finish(limit);
+				if (Number.isFinite(limit) && limit >= HARD_MINIMUM_PT && limit < originalMinimum) finish(limit);
 			});
 			skip.addEventListener('click', function () { finish(null); });
 			dialog.addEventListener('cancel', function (event) { event.preventDefault(); finish(null); });
@@ -2643,11 +2649,11 @@
 			cancel.textContent = 'Cancel';
 			actions.append(start, cancel);
 			var ptLabel = document.createElement('label');
-			ptLabel.textContent = 'Minimum printed body-text size (pt)';
+			ptLabel.textContent = 'Minimum printed body-text size (pt, minimum 6.5)';
 			ptLabel.htmlFor = 'csv-batch-minimum-pt';
 			var ptInput = document.createElement('input');
 			ptInput.id = ptLabel.htmlFor;
-			ptInput.type = 'number'; ptInput.min = 0.001; ptInput.step = 0.001; ptInput.required = true;
+			ptInput.type = 'number'; ptInput.min = HARD_MINIMUM_PT; ptInput.step = 0.001; ptInput.required = true;
 			ptInput.value = activeCSVMinimumPt();
 			ptInput.style.cssText = 'display:block;margin:8px 0 12px;width:140px;';
 			form.append(ptLabel, ptInput);
@@ -2663,7 +2669,7 @@
 				event.preventDefault();
 				var size = Number(input.value);
 				var minimumPt = Number(ptInput.value);
-				if (!Number.isFinite(minimumPt) || minimumPt <= 0) return;
+				if (!Number.isFinite(minimumPt) || minimumPt < HARD_MINIMUM_PT) return;
 				if (conformanceOnly || !checkbox.checked) finish({stageSize:null,minimumPt:minimumPt});
 				else if (Number.isSafeInteger(size) && size >= 1 && size <= totalCards) finish({stageSize:size,minimumPt:minimumPt});
 			});
@@ -3245,7 +3251,14 @@
 		activeImageFieldObjectUrls = {};
 	});
 
+	function bodyTextExportBlock() {
+		const failures=currentMinimumTextFailures({}, HARD_MINIMUM_PT);
+		const blocked=failures.find(f=>f.body && (f.unmeasured || f.overLimit));
+		return blocked ? blocked.field + ': ' + textFailureReason(blocked) : '';
+	}
+
 	window.CSVCardBuilder = {
+		bodyTextExportBlock,
 		csvChanged: csvChanged,
 		refreshSetSymbolFamilies: refreshCSVSetSymbolFamilies,
 		selectSetSymbolFamily: selectCSVSetSymbolFamily,
