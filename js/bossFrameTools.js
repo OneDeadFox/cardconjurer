@@ -56,6 +56,17 @@
    if(firstPipeline<0)continue;
    result.splice(typeIndex,1);result.splice(firstPipeline,0,type);
   }
+  // The bottom section has its own opaque background, which must be below
+  // the overlapping Boss pinlines, but above the main rules background.
+  const lootIds=new Set(frames.filter(frame=>frame.sectionModule?.position==='bottom').map(frame=>frame.sectionModule.partId));
+  for(const loot of layers.filter(frame=>!frame.hidden&&lootIds.has(frame.designLayerId))){
+   const index=result.indexOf(loot);
+   const moving=result.filter((frame,i)=>i<index&&!frame.hidden&&isPipeline(frame)&&
+    !/title\s+container/i.test(frame.name||'')&&overlaps(rect(frame),rect(loot)));
+   if(!moving.length)continue;
+   for(const frame of moving)result.splice(result.indexOf(frame),1);
+   result.splice(result.indexOf(loot)+1,0,...moving);
+  }
   return result;
  }
  function settings() { return card.bossFrameSettings || {}; }
@@ -120,7 +131,7 @@
  function iconBounds(owner) {
   if(owner?.sectionAppearance?.iconBounds)return {...owner.sectionAppearance.iconBounds};
   const source=owner?.bossSymbolOriginalSource||owner?.src||'',back=/\/transform\/.*\/back[^/]*\.png$/i.test(source),transform=/\/transform\//i.test(source);
-  const native = back ? {x:1737/2010,y:.0505,width:.0734,height:.0524} : battle()&&!transform ? {x: .116, y: .056, width: .047, height: .066} : {x: .061, y: .052, width: .070, height: .050};
+  const native = back ? {x:1744/2010,y:.0505,width:.0734,height:.0524} : battle()&&!transform ? {x: .116, y: .056, width: .047, height: .066} : {x: .061, y: .052, width: .070, height: .050};
   const bounds = owner?.bounds || {x: 0, y: 0, width: 1, height: 1};
   const icon = {...native, rotation: 0};
   if (owner) FrameTextPresets.remap(icon, {x:0,y:0,width:1,height:1,rotation:0}, {...bounds,rotation:owner.rotation || 0}, false);

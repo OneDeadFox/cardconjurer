@@ -504,7 +504,7 @@
 			src: '/img/frames/m15/transform/icons/default.png',
 			bounds: front ?
 				{x:0.0594, y:0.0505, width:0.0734, height:0.0524} :
-				{x:1737/2010, y:0.0505, width:0.0734, height:0.0524},
+				{x:1744/2010, y:0.0505, width:0.0734, height:0.0524},
 			masks: []
 		});
 

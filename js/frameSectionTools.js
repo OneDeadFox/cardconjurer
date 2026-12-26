@@ -328,7 +328,52 @@
  }
  function uniformRulesFields(frame){const group=frame.sectionModule;if(!group)return[];return [group.mainKey,'prototype-'+group.partId].map(key=>({key,field:card.text?.[key]})).filter(item=>item.field&&!item.field.hidden);}
  function defaultPixelSize(field){return Math.max(1,(Number(field.size)||.038)*card.height+(parseInt(field.fontSize||'0',10)||0));}
- function setUniformRulesSize(frame,size,enabled){for(const {field} of uniformRulesFields(frame)){field.rangeUniformTextSize=enabled;field.rangeFontReduction=enabled?Math.max(0,defaultPixelSize(field)-size):0;}}
+ function isBossLootSection(frame){
+  return card.version==='battle'&&frame.sectionModule?.position==='bottom'&&
+   (!!card.bossFrameSettings||(card.frames||[]).some(item=>/\b(?:boss|battle)\s+(?:pipeline|pinline)/i.test([item.name,item.componentKind,item.componentLabel].filter(Boolean).join(' '))));
+ }
+ function configureBossLootLimit(frame,prototype){
+  if(!isBossLootSection(frame))return;
+  const group=frame.sectionModule,cap=Math.floor(group.baseBounds.height*card.height*.5);
+  // Migrate the old template limit once, then keep the cap responsive to the parent.
+  if(group.lootBoxAutoCap===undefined||prototype.maxSize===group.lootBoxAutoCap)prototype.maxSize=cap;
+  group.lootBoxAutoCap=cap;
+ }
+ let lootTagMeasureContext;
+ function syncBossLootTag(frame,size){
+  if(!isBossLootSection(frame)||!Number.isFinite(size)||size<=0)return;
+  const group=frame.sectionModule,base=group.baseBounds,range=(card.rulesRanges||[]).find(item=>item.id===group.rangeId);
+  const module=range?.modules.find(item=>item.elements.some(entry=>entry.kind==='frame'&&entry.key===group.partId));
+  if(!module)return;
+  const box={...base,y:base.y+base.height*(1-group.fraction),height:base.height*group.fraction};
+  const field=card.text?.[group.mainKey];
+  lootTagMeasureContext ||= document.createElement('canvas').getContext('2d');
+  const ctx=lootTagMeasureContext;
+  let inkHeight=size*.65;
+  if(ctx){
+   ctx.font=(field?.fontStyle||'')+size+'px '+(field?.font||'mplantin');
+   const metrics=ctx.measureText('Loot Box'),measured=metrics.actualBoundingBoxAscent+metrics.actualBoundingBoxDescent;
+   if(Number.isFinite(measured)&&measured>0)inkHeight=measured;
+  }
+  for(const entry of module.elements){
+   if(entry.kind!=='frame'||entry.anchor?.x!=='right'||entry.anchor?.y!=='top'||!entry.offset)continue;
+   const tag=card.frames.find(item=>item.designLayerId===entry.key);
+   if(!tag||!(tag.name==='Module tag'||tag.rulesTextObstacle?.label==='Loot Box'))continue;
+   // The established tag artwork has approximately 65% visible letter height.
+   // Keep its native aspect ratio and its right/top anchor in source pixels.
+   const aspect=(tag.image?.naturalWidth||tag.image?.width||entry.offset.width)/(tag.image?.naturalHeight||tag.image?.height||entry.offset.height);
+   if(!Number.isFinite(aspect)||aspect<=0)continue;
+   const height=Math.min(inkHeight/.65,box.width*card.width*.9/aspect),width=height*aspect;
+   entry.offset={...entry.offset,x:-width,y:-height,width,height};
+   Object.assign(tag.bounds,window.RulesRange.attachedBounds(entry,box));
+  }
+ }
+ function setUniformRulesSize(frame,size,enabled){
+  const fields=uniformRulesFields(frame);
+  for(const {field} of fields){field.rangeUniformTextSize=enabled;field.rangeFontReduction=enabled?Math.max(0,defaultPixelSize(field)-size):0;}
+  const main=fields.find(({key})=>key===frame.sectionModule?.mainKey)?.field||fields[0]?.field;
+  if(main)syncBossLootTag(frame,enabled?size:defaultPixelSize(main));
+ }
  const uniformRulesCache=new Map();
  function sectionLayouts(range){
   const frame=card.frames.find(frame=>frame.sectionModule?.rangeId===range.id);if(!frame)return null;
@@ -339,7 +384,7 @@
   const total=group.baseBounds.height*card.height,prototype=range.modules.find(module=>module.elements.some(entry=>entry.kind==='frame'&&entry.key===group.partId)),main=range.modules.find(module=>module!==prototype);
   const max=value=>Number.isFinite(value)&&value>=0?value:Infinity;
   const low=Math.max(10,Number(prototype.minSize)||0,total-max(main?.maxSize));
-  const high=Math.min(total-Math.max(10,Number(main?.minSize)||0),max(prototype.maxSize));
+  const high=Math.min(total-Math.max(10,Number(main?.minSize)||0),max(prototype.maxSize),group.lootBoxAutoCap??Infinity);
   return{low:Math.max(1,Math.min(low,high)),high:Math.max(1,high),conflict:low>high};
  }
  function setSectionHeight(frame,pixels){
@@ -401,7 +446,7 @@
    tag.csvImageFieldKey='module-tag-'+tag.designLayerId;
    card.frames.unshift(tag);
    module.elements.push({kind:'frame',key:tag.designLayerId,owned:true,anchor:{x:'right',y:'top'},offset:{x:-width*card.width,y:-height*card.height,width:width*card.width,height:height*card.height}});
-   syncRuleModules();await rebuildFrameLayerList();window.RulesRange?.refresh();drawFrames();drawTextBuffer();commitDesignUndoSnapshot(before,'Attach module tag');status(panel,'Tag attached above the Prototype box. Its size stays fixed as the box resizes.');return true;
+   syncRuleModules();await rebuildFrameLayerList();window.RulesRange?.refresh();drawFrames();drawTextBuffer();commitDesignUndoSnapshot(before,'Attach module tag');status(panel,isBossLootSection(frame)?'Loot Box tag attached. Its lettering follows the fitted rules text size.':'Tag attached above the Prototype box. Its size stays fixed as the box resizes.');return true;
   }catch(error){await applyDesignStateSnapshot(before);status(panel,error.message);return false;}
  }
  function syncRuleModules(){
@@ -425,12 +470,13 @@
    }
    const prototype=range.modules.find(module=>module.elements.some(entry=>entry.kind==='frame'&&entry.key===group.partId)),main=range.modules.find(module=>module.elements.some(entry=>entry.kind==='text'&&entry.key===group.mainKey));
    if(!main){card.rulesRanges=card.rulesRanges.filter(item=>item!==range);window.RulesRange?.removeOwnedElements(range.modules);restoreMainField(frame,group);delete frame.sectionModule;continue;}
+   configureBossLootLimit(frame,prototype);
    // Dragging the Prototype box changes how much of the outer rules region it occupies.
    if(JSON.stringify(bounds(part))!==JSON.stringify(group.lastPartBounds)){
     const entry=prototype.elements.find(entry=>entry.kind==='frame');
     group.fraction=part.bounds.height/(base.height*(entry.relative?.height||1));
    }else if(prototype.size!==group.lastModuleSize&&group.lastModuleSize!==undefined)group.fraction=prototype.size/(base.height*card.height);
-   group.fraction=Math.max(range.autoSizeModules?1/(base.height*card.height):.01,Math.min(.99,group.fraction));prototype.size=base.height*card.height*group.fraction;group.lastModuleSize=prototype.size;
+   group.fraction=Math.max(range.autoSizeModules?1/(base.height*card.height):.01,Math.min(isBossLootSection(frame)&&range.autoSizeModules ? .5 : .99,group.fraction));prototype.size=base.height*card.height*group.fraction;group.lastModuleSize=prototype.size;
    range.bounds={x:base.x,y:base.y,width:base.width,height:base.height};range.rotation=base.rotation||0;
    range.modules=group.position==='bottom'?[main,prototype]:[prototype,main];
    const protoBox={...base,height:base.height*group.fraction,y:group.position==='bottom'?base.y+base.height*(1-group.fraction):base.y};
