@@ -2137,20 +2137,35 @@
 		var takePoint = null, removedFlavor = [], actions = [];
 		var layout = takePointTextFields(card,renderResult.fields);
 		var rarity = normalizeCSVSetSymbolRarity(renderResult.fields.rarity || card.infoRarity);
-		async function shortenTakePoint(){
-			takePoint = takePointShortFallback(card,renderResult.fields,window.CardTextFitResults,minimumPt);
-			if(takePoint?.changed){actions.push('takePoint');await redrawBatchText();}
-		}
-		async function removeFlavor(){
-			removedFlavor = removeOverLimitFlavor(card.text,window.CardTextFitResults,minimumPt,layout);
-			if(removedFlavor.length){actions.push('flavor');await redrawBatchText();}
-		}
-		if(rarity==='c'||rarity==='u'){
-			await removeFlavor();
-			await shortenTakePoint();
-		}else{
-			await shortenTakePoint();
-			await removeFlavor();
+		// Build independent alternatives from the original mapped face. Never
+		// carry a rejected trial's text or warnings into the next candidate.
+		var originalFits=window.CardTextFitResults||[];
+		var trialFields=Object.fromEntries(Object.entries(card.text).map(([key,field])=>[key,{...field}]));
+		var shortOption=takePointShortFallback({...card,text:trialFields},renderResult.fields,originalFits,minimumPt);
+		var flavorOption=removeOverLimitFlavor(trialFields,originalFits,minimumPt,layout);
+		var flavorFirst=rarity==='c'||rarity==='u';
+		var order=flavorFirst?['flavor','takePoint']:['takePoint','flavor'];
+		var available=order.filter(action=>action==='flavor'?flavorOption.length:shortOption?.changed);
+		var candidates=available.length===2?[[available[0]],[available[1]],available]:available.length?[available]:[];
+		var keys=new Set(flavorOption.map(item=>item.key));
+		if(shortOption?.changed)keys.add(layout.prototypeKey);
+		var originals=new Map([...keys].map(key=>[key,card.text[key].text]));
+		takePoint=shortOption;
+		for(var candidate of candidates){
+			for(var [key,value] of originals)card.text[key].text=value;
+			actions=candidate;
+			removedFlavor=actions.includes('flavor')?flavorOption:[];
+			for(var removal of removedFlavor)card.text[removal.key].text=trialFields[removal.key].text;
+			if(actions.includes('takePoint')){
+				card.text[layout.prototypeKey].text=trialFields[layout.prototypeKey].text;
+				takePoint=shortOption;
+			}else if(shortOption)takePoint={version:'full',changed:false};
+			await redrawBatchText();
+			var failed=(window.CardTextFitResults||[]).some(fit=>fit&&
+				(keys.has(fit.key)||fit.key===layout?.rulesKey||fit.key===layout?.prototypeKey)&&
+				(fit.failed||fitBelowPrintMinimum(fit,minimumPt)));
+			if(!failed)break;
+			if(shortOption?.missingShort)takePoint=shortOption;
 		}
 		var finalFits=window.CardTextFitResults || [];
 		function sizeDescription(fit){
@@ -2388,7 +2403,7 @@
 			'Take Point faces using full reminder: ' + records.filter(function (record) {return record.takePointVersion === 'full';}).length,
 			'Take Point faces using short reminder (Ability 3): ' + records.filter(function (record) {return record.takePointVersion === 'short';}).length,
 			'Production minimum printed body text: ' + limit + ' pt; flavor removed or Take Point shortened when body text falls below this minimum or overflows',
-			'Fallback priority: Common/Uncommon — flavor first; Rare/Mythic — Take Point first. Re-fit after each adjustment.',
+			'Fallback priority: Common/Uncommon — flavor first; Rare/Mythic — Take Point first. Try each change alone before combining both.',
 			'Font-size-only retry candidates: ' + retryable.length,
 			'Smallest required retry point size: ' + (retryable.length ? smallest.toFixed(3) + ' pt' : 'None'),
 			'No PNG or ZIP files generated. CSV and saved templates are unchanged.',
