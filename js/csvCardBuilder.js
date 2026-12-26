@@ -1822,8 +1822,9 @@
 		var artBounds = {x:centerX-0.1*horizontalScale,y:centerY-1242/2100,width:horizontalScale,height:1};
 		var baseBounds = {x:artBounds.x+0.0767*horizontalScale,y:artBounds.y+0.5748,width:0.0467*horizontalScale,height:0.0334};
 		var base = {name:'Color Identity Pip Base',src:directory+'base.png',bounds:baseBounds,masks:[],csvColorPip:true};
+		// Rotated thirds in clockwise order: lower left, top, lower right.
 		var masks = colors.length === 2 ? ['firstHalf','secondHalf'] : colors.length === 3 ?
-			['thirdThirdRotated','firstThirdRotated','secondThirdRotated'] : colors.length > 3 ?
+			['firstThirdRotated','secondThirdRotated','thirdThirdRotated'] : colors.length > 3 ?
 			colors.map(function (_,i) {return 'sector'+colors.length+'-'+(i+1);}) : [];
 		var labels={W:'White',U:'Blue',B:'Black',R:'Red',G:'Green'};
 		return {shift:(88/2010)*horizontalScale,frames:[base].concat(colors.map(function (color,i) {
