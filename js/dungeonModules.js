@@ -414,7 +414,7 @@
 		var material=pipelineProfile(null,null,data),thickness=material?material.top.length/material.sourceHeight*((material.samplePlacement||material.placement).height||1)*data.height:Math.max(3,data.height*.006);
 		top=bottom=thickness*.5+Math.max(3,data.height*.0015);
 		doorways(data.dungeonModules||[]).forEach(function(door){if(door.axis!=='horizontal'||door.x<b.x||door.x>b.x+b.width)return;
-			var opening=Math.min(data.height*.0381,door.span*data.width*.5),half=Math.min(thickness*1.5,opening*.65)*.4,clearance=half+Math.max(4,data.height*.003);
+			var opening=Math.min(data.height*.0381,door.span*data.width*.5),half=Math.min(thickness*1.5,opening*.65)*.4,clearance=half+Math.max(3,data.height*.0015);
 			if(Math.abs(door.y-b.y)<.001)top=Math.max(top,clearance);
 			if(Math.abs(door.y-b.y-b.height)<.001)bottom=Math.max(bottom,clearance);
 		});
@@ -476,7 +476,7 @@
 		if(!Number.isFinite(common))common=.0324*height;
 		var measurementCache=new Map();
 		function solve(reduction,compact){
-			var padding=height*.006;
+			var padding=height*.004;
 			records.forEach(function(record){
 				var box=record.room.bounds,pad=roomPadding(record.room),width=Math.max(10,box.width*card.width-2*pad.x);
 				var key=record.room.id+':'+reduction,measured=measurementCache.get(key),adjustment=record.base-common+reduction;
@@ -499,12 +499,21 @@
 			return positions;
 		}
 		var hasLocks=records.some(function(r){return r.room.geometryLocked;}),pipeline=card.dungeonPipelineEnvelope;
+		var footer=records.find(r=>r.room.id===pipeline?.footerId)||records.find(r=>r.end===levels.length-1&&r.start>0&&records.every(other=>other===r||other.room.bounds.width<r.room.bounds.width-.001));
+		var fixedTop=footer&&(footer.room.lockedBounds?.y??footer.room.autoFitOriginalBounds?.y??pipeline?.footerTop??footer.room.bounds.y);
+		if(footer&&pipeline&&Math.abs(fixedTop-pipeline.footerTop)>1e-8){
+			if(card.artBounds)card.artBounds.height+=fixedTop-pipeline.footerTop;
+			pipeline.footerTop=fixedTop;
+		}
 		function constrain(raw) {
-			if(!hasLocks&&!pipeline){if(card.dungeonHeightLock){var total=raw[raw.length-1];if(total>0)return raw.map(function(p){return p*available/total;});}return raw;}
+			if(!hasLocks&&!pipeline&&!footer){if(card.dungeonHeightLock){var total=raw[raw.length-1];if(total>0)return raw.map(function(p){return p*available/total;});}return raw;}
 			// Fixed row boundaries preserve shared walls alongside locked rooms.
 			var pins=new Map([[0,0]]);
 			if(card.dungeonHeightLock||pipeline)pins.set(levels.length-1,available);
-			// The footer moves with its text. Only a user-locked room pins its edge.
+			if(footer){
+				pins.set(footer.start,(fixedTop-envelope.top)*height);
+				pins.set(footer.end,pipeline?available:(fixedTop+(footer.room.autoFitOriginalBounds?.height??footer.room.bounds.height)-envelope.top)*height);
+			}
 			records.forEach(function(r){if(r.room.geometryLocked){pins.set(r.start,levels[r.start]-envelope.top*height);pins.set(r.end,levels[r.end]-envelope.top*height);}});
 			var anchors=Array.from(pins.entries()).sort(function(a,b){return a[0]-b[0];}),output=raw.slice();
 			for(var a=0;a<anchors.length-1;a++){var left=anchors[a],right=anchors[a+1],span=raw[right[0]]-raw[left[0]];
@@ -533,16 +542,6 @@
 			syncRoom(record.room);
 			if(record.text&&textBefore!==[record.text.x,record.text.y,record.text.width,record.text.height].join(','))changed=true;
 		});
-		if(pipeline){
-			var footerRecord=records.find(function(r){return r.room.id===pipeline.footerId;});
-			if(footerRecord){
-				var newTop=footerRecord.room.bounds.y,oldTop=pipeline.footerTop,art=card.artBounds;
-				if(Math.abs(newTop-oldTop)>1e-8){
-					if(art&&Number.isFinite(oldTop)){var inset=oldTop-art.y-art.height;art.height=Math.max(.001,newTop-art.y-inset);}
-					pipeline.footerTop=newTop;changed=true;
-				}
-			}
-		}
 		return changed;
 	}
 	function snapRoom(room,action) {

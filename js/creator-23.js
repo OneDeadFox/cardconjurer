@@ -4228,6 +4228,12 @@ function writeText(textObject, targetContext, measurement) {
 				lineContext.measureText(wordToWrite).width + currentX > lineWidth + .01) wordToWrite = null;
 			var wrapMetrics=wordToWrite&&lineContext.measureText(wordToWrite);
 			var wordExtent=wrapMetrics?(strictBody&&wordToWrite.trim()?Math.max(wrapMetrics.width,Number(wrapMetrics.actualBoundingBoxRight)||0):wrapMetrics.width):0;
+			// A single long word can otherwise limit every room, even with ample height.
+			var roomWordScale=1;
+			if(roomInkFit&&card.dungeonAutoFit&&!(textOutlineWidth>=1)&&wordExtent>lineWidth&&lineWidth>=wordExtent*.92&&!fillJustify&&!textObject.vertical&&!textArcRadius){
+				roomWordScale=lineWidth/wordExtent;
+				wordExtent=lineWidth;
+			}
 			if (wordToWrite && wordExtent + currentX > lineWidth + .01 && textArcRadius == 0 &&
 				(textOneLine || currentX > startingCurrentX)) {
 				if (textOneLine && startingTextSize > collisionMinimumTextSize) {
@@ -4320,7 +4326,13 @@ function writeText(textObject, targetContext, measurement) {
 					if (fillJustify) {
 						lineContext.fillJustifyText(wordToWrite, currentX + canvasMargin, canvasMargin + textSize * textFontHeightRatio + lineY, justifyWidth, justifySettings);
 					} else {
-						lineContext.fillText(wordToWrite, currentX + canvasMargin, canvasMargin + textSize * textFontHeightRatio + lineY);
+						if(roomWordScale<1){
+							lineContext.save();
+							lineContext.translate(currentX+canvasMargin,0);
+							lineContext.scale(roomWordScale,1);
+							lineContext.fillText(wordToWrite,0,canvasMargin+textSize*textFontHeightRatio+lineY);
+							lineContext.restore();
+						}else lineContext.fillText(wordToWrite, currentX + canvasMargin, canvasMargin + textSize * textFontHeightRatio + lineY);
 					}
 				}
 				if (verticalRotateChar) {
@@ -4329,14 +4341,14 @@ function writeText(textObject, targetContext, measurement) {
 
 				if((roomInkFit||rulesInkFit)&&wordToWrite.trim()){
 					var wordMetrics=lineContext.measureText(wordToWrite),fallbackInk=cardTextInkBounds(lineContext,textSize);
-					if(strictBody){lineInkLeft=Math.min(lineInkLeft,currentX-(Number(wordMetrics.actualBoundingBoxLeft)||0));lineInkRight=Math.max(lineInkRight,currentX+(Number.isFinite(wordMetrics.actualBoundingBoxRight)?wordMetrics.actualBoundingBoxRight:wordMetrics.width));}
+					if(strictBody){lineInkLeft=Math.min(lineInkLeft,currentX-(Number(wordMetrics.actualBoundingBoxLeft)||0));lineInkRight=Math.max(lineInkRight,currentX+roomWordScale*(Number.isFinite(wordMetrics.actualBoundingBoxRight)?wordMetrics.actualBoundingBoxRight:wordMetrics.width));}
 					lineInkTop=Math.min(lineInkTop,lineY+(Number.isFinite(wordMetrics.actualBoundingBoxAscent)?textSize*textFontHeightRatio-wordMetrics.actualBoundingBoxAscent:fallbackInk.top));
 					lineInkBottom=Math.max(lineInkBottom,lineY+(Number.isFinite(wordMetrics.actualBoundingBoxDescent)?textSize*textFontHeightRatio+wordMetrics.actualBoundingBoxDescent:fallbackInk.bottom));
 				}
 				if (fillJustify) {
 					currentX += lineContext.measureJustifiedText(wordToWrite, justifyWidth, justifySettings);
 				} else {
-					currentX += lineContext.measureText(wordToWrite).width;
+					currentX += roomWordScale*lineContext.measureText(wordToWrite).width;
 				}
 			}
 			if (!rulesInkFit && !roomInkFit && currentY > textHeight && textBounded && !textOneLine && textArcRadius == 0) {
