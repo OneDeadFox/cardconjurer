@@ -539,7 +539,8 @@
 		var templateFields = {},frontTemplateFields={},altTemplateFields={};
 		var imageFields = {};
 		var features = {};
-		var dungeonRow=csvState.mappings.some(function(target,i){return target==='field:dungeonRooms'&&String(row[i]||'').trim();});
+		var templateName=String(row[csvState.mappings.indexOf('field:template')]||'').trim();
+		var dungeonRow=/embark|dungeon/i.test(templateName)||(!/stage|take[ -]?point|boss/i.test(templateName)&&csvState.mappings.some(function(target,i){return target==='field:dungeonRooms'&&String(row[i]||'').trim();}));
 
 		csvState.mappings.forEach(function (target, columnIndex) {
 			var value = row[columnIndex] === undefined ? '' : String(row[columnIndex]);

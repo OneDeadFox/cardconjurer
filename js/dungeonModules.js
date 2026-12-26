@@ -311,6 +311,17 @@
 		var list=data.dungeonModules.slice().sort(function(a,b){return a.bounds.y-b.bounds.y||a.bounds.x-b.bounds.x;}),rows=[];
 		list.forEach(function(room){var row=rows.find(function(r){return Math.abs(r[0].bounds.y-room.bounds.y)<.001;});if(row)row.push(room);else rows.push([room]);});
 		var value=String(fields.dungeonRooms||'').trim(),mapping;
+		if(/embark/i.test(fields.template||'')){
+			var supplied=Array.from({length:12},(_,i)=>i+1).filter(n=>String(fields['ability'+n]||'').trim());
+			if(!value&&supplied.length===rows.length&&supplied.every((n,i)=>n===i+1)){
+				value=supplied.join(';');
+				warnings.push('Dungeon Rooms was blank. Used one ability per row: '+value+'.');
+			}
+			if(!value)throw Error('Embark needs a Dungeon Rooms map for '+supplied.length+' abilities across '+rows.length+' rows. Check the CSV row alignment.');
+			var ids=value.split(/[;|]/).map(Number);
+			var missing=ids.filter(n=>!supplied.includes(n)),unused=supplied.filter(n=>!ids.includes(n));
+			if(missing.length||unused.length)throw Error('Check Dungeon Rooms '+value+'. '+(missing.length?'Empty abilities: '+missing.join(', ')+'. ':'')+(unused.length?'Unassigned abilities: '+unused.join(', ')+'.':''));
+		}
 		if(value){
 			mapping=value.split(';').map(function(row){return row.trim().split('|').map(function(n){if(!/^\d+$/.test(n.trim())||Number(n)<1||Number(n)>12)throw Error('Dungeon Rooms requires Ability numbers from 1 to 12.');return Number(n);});});
 			if(mapping.length!==rows.length)throw Error('Dungeon Rooms requires '+rows.length+' rows separated by semicolons.');
@@ -350,7 +361,7 @@
 				if(room.autoFitOriginalBounds)room.autoFitOriginalBounds={y:y,height:h};
 				delete room.autoFitFont;delete text.rangeFontReduction;delete text.rangeUniformTextSize;
 				text.name=room.name;text.csvFieldLabel=room.name;text.font='mplantin';
-				if(mapping||Object.prototype.hasOwnProperty.call(fields,'ability'+number)){
+				{
 					text.text=String(fields['ability'+number]||'').trim();
 					if(mapping&&!Object.prototype.hasOwnProperty.call(fields,'ability'+number))warnings.push(room.name+' references Ability '+number+', but that column is not mapped.');
 				}
