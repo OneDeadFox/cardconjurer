@@ -3164,10 +3164,6 @@ async function drawTextOnce() {
 	// Fit against the real font metrics rather than a temporary fallback font.
 	if(document.fonts?.load){const fonts=new Set(['mplantin']);for(const field of Object.values(card.text)){if(field.font)fonts.add(field.font);for(const match of String(field.text||'').matchAll(/\{font([a-z][a-z0-9_-]*)\}/gi))fonts.add(match[1]);}await Promise.all([...fonts].map(font=>document.fonts.load('16px "'+font+'"')));}
 	window.FrameTextPresets?.sync();
-	if (card.version==='dungeonModules' && window.DungeonModules?.reflow()) {
-		if (typeof dungeonEdited==='function') dungeonEdited(true);
-		DungeonModules.refresh();
-	}
 	// Resolve flexible module heights with the real renderer after fonts load.
 	function measureRangeField(field,width,reduction,height) {
 		var previousFont = savedFont, previousRoll = savedRollYPosition, previousBetween = drawTextBetweenFrames;
@@ -3177,6 +3173,10 @@ async function drawTextOnce() {
 		} finally {
 			savedFont = previousFont; savedRollYPosition = previousRoll; drawTextBetweenFrames = previousBetween;
 		}
+	}
+	if (card.version==='dungeonModules' && window.DungeonModules?.reflow(measureRangeField)) {
+		if (typeof dungeonEdited==='function') dungeonEdited(true);
+		DungeonModules.refresh();
 	}
 	if (window.RulesRange?.fitRenderedModules(measureRangeField)) {
 		redrawFrames = true;
@@ -3398,10 +3398,12 @@ function writeText(textObject, targetContext, measurement) {
 	var collisionMinimumTextSize = Math.min(startingTextSize, Math.max(1, 1 - fontSizeModifier));
 	if (measurement || (textObject.rangeUniformTextSize && (!textObject.rangeClip || window.RulesRange?.isTakePointBodyField(textObject)))) collisionMinimumTextSize = startingTextSize;
 	var collisionFit = measurement ? {key:cardTextObjectKey(textObject),role:cardTextSemanticRole(textObject),width:textWidth,height:textHeight,regions:[],obstacles:[],restricted:false} : getCardTextCollisionFit(textObject, textWidth, textHeight);
-	var dungeonVerticalArea=card.version==='dungeonModules'&&window.DungeonModules?.textVerticalArea(textObject);
+	var dungeonVerticalArea=!measurement&&card.version==='dungeonModules'&&window.DungeonModules?.textVerticalArea(textObject);
+	var roomInkFit=!!dungeonVerticalArea||!!(measurement&&card.version==='dungeonModules'&&(card.dungeonModules||[]).some(room=>card.text?.[room.textKey]===textObject));
+	var strictBody=roomInkFit||!!window.RulesRange?.isTakePointBodyField(textObject);
 	// Ordinary horizontal rules use visible ink, not the final empty line advance.
 	// Leave special/rotated/explicitly shifted layouts on their existing path.
-	var rulesInkFit = collisionFit.role === 'rules' && !dungeonVerticalArea && !textObject.oneLine &&
+	var rulesInkFit = collisionFit.role === 'rules' && !roomInkFit && !textObject.oneLine &&
 		!textObject.rotation && !textObject.arcRadius && !textObject.vertical && !textObject.rangeClip &&
 		!textObject.noVerticalCenter && !/(?:\/\/\/|\{(?:up|down|permashift|ptshift|rotate|roll|bar|flavor|oldflavor|divider|indent|\/indent))/i.test(String(textObject.text||''));
 	var collisionFitFailed = false;
@@ -3639,7 +3641,7 @@ function writeText(textObject, targetContext, measurement) {
 		var drawToPrePTCanvas = false;
 		var widestLineWidth = 0;
 		var renderedLines = [];
-		var lineInkTop=Infinity,lineInkBottom=-Infinity;
+		var lineInkTop=Infinity,lineInkBottom=-Infinity,lineInkLeft=Infinity,lineInkRight=-Infinity;
 		var wrapEnabled = wrapOffset !== null && collisionFit.regions.length &&
 			!textObject.oneLine && !textObject.vertical && !textObject.arcRadius &&
 			(!textObject.align || textObject.align === 'left') && (!textObject.justify || textObject.justify === 'left');
@@ -4044,7 +4046,8 @@ function writeText(textObject, targetContext, measurement) {
 						shadowOffsetY: textShadowOffsetY,
 						shadowBlur: textShadowBlur
 					});
-					if(dungeonVerticalArea||rulesInkFit){lineInkTop=Math.min(lineInkTop,manaSymbolY-canvasMargin);lineInkBottom=Math.max(lineInkBottom,manaSymbolY-canvasMargin+manaSymbolHeight);}
+					if(roomInkFit||rulesInkFit){lineInkTop=Math.min(lineInkTop,manaSymbolY-canvasMargin);lineInkBottom=Math.max(lineInkBottom,manaSymbolY-canvasMargin+manaSymbolHeight);}
+					if(strictBody){lineInkLeft=Math.min(lineInkLeft,manaSymbolX-canvasMargin);lineInkRight=Math.max(lineInkRight,manaSymbolX-canvasMargin+manaSymbolWidth);}
 					currentX += manaSymbolWidth + manaSymbolSpacing * 2;
 
 					manaSymbolColor = origManaSymbolColor;
@@ -4223,7 +4226,9 @@ function writeText(textObject, targetContext, measurement) {
 			// force an extra wrap before the next word or paragraph break.
 			if (wordToWrite === ' ' && !textOneLine && !textObject.vertical && !textArcRadius &&
 				lineContext.measureText(wordToWrite).width + currentX > lineWidth + .01) wordToWrite = null;
-			if (wordToWrite && lineContext.measureText(wordToWrite).width + currentX > lineWidth + .01 && textArcRadius == 0 &&
+			var wrapMetrics=wordToWrite&&lineContext.measureText(wordToWrite);
+			var wordExtent=wrapMetrics?(strictBody&&wordToWrite.trim()?Math.max(wrapMetrics.width,Number(wrapMetrics.actualBoundingBoxRight)||0):wrapMetrics.width):0;
+			if (wordToWrite && wordExtent + currentX > lineWidth + .01 && textArcRadius == 0 &&
 				(textOneLine || currentX > startingCurrentX)) {
 				if (textOneLine && startingTextSize > collisionMinimumTextSize) {
 					// Does not fit beside the active neighboring field. Retry at
@@ -4254,11 +4259,11 @@ function writeText(textObject, targetContext, measurement) {
 				}
 				paragraphContext.drawImage(lineCanvas, horizontalAdjust, currentY);
 				if (currentX > startingCurrentX) {
-					var inkBounds = (dungeonVerticalArea||rulesInkFit)&&Number.isFinite(lineInkTop)?{top:lineInkTop,bottom:lineInkBottom}:cardTextInkBounds(lineContext, textSize);
-					renderedLines.push({left:horizontalAdjust + startingCurrentX, right:horizontalAdjust + currentX,
+					var inkBounds = (roomInkFit||rulesInkFit)&&Number.isFinite(lineInkTop)?{top:lineInkTop,bottom:lineInkBottom}:cardTextInkBounds(lineContext, textSize);
+					renderedLines.push({left:horizontalAdjust + (strictBody&&Number.isFinite(lineInkLeft)?lineInkLeft:startingCurrentX), right:horizontalAdjust + (strictBody&&Number.isFinite(lineInkRight)?lineInkRight:currentX),
 						top:currentY + inkBounds.top, bottom:currentY + inkBounds.bottom});
 				}
-				lineY = 0;lineInkTop=Infinity;lineInkBottom=-Infinity;
+				lineY = 0;lineInkTop=Infinity;lineInkBottom=-Infinity;lineInkLeft=Infinity;lineInkRight=-Infinity;
 				lineContext.clearRect(0, 0, lineCanvas.width, lineCanvas.height);
 				// boxes for 'roll a d20' cards
 				if (savedRollYPosition != null && (newLineSpacing != 0 || !(newLine && !textOneLine))) {
@@ -4322,8 +4327,9 @@ function writeText(textObject, targetContext, measurement) {
 					lineContext.restore();
 				}
 
-				if((dungeonVerticalArea||rulesInkFit)&&wordToWrite.trim()){
+				if((roomInkFit||rulesInkFit)&&wordToWrite.trim()){
 					var wordMetrics=lineContext.measureText(wordToWrite),fallbackInk=cardTextInkBounds(lineContext,textSize);
+					if(strictBody){lineInkLeft=Math.min(lineInkLeft,currentX-(Number(wordMetrics.actualBoundingBoxLeft)||0));lineInkRight=Math.max(lineInkRight,currentX+(Number.isFinite(wordMetrics.actualBoundingBoxRight)?wordMetrics.actualBoundingBoxRight:wordMetrics.width));}
 					lineInkTop=Math.min(lineInkTop,lineY+(Number.isFinite(wordMetrics.actualBoundingBoxAscent)?textSize*textFontHeightRatio-wordMetrics.actualBoundingBoxAscent:fallbackInk.top));
 					lineInkBottom=Math.max(lineInkBottom,lineY+(Number.isFinite(wordMetrics.actualBoundingBoxDescent)?textSize*textFontHeightRatio+wordMetrics.actualBoundingBoxDescent:fallbackInk.bottom));
 				}
@@ -4333,7 +4339,7 @@ function writeText(textObject, targetContext, measurement) {
 					currentX += lineContext.measureText(wordToWrite).width;
 				}
 			}
-			if (!rulesInkFit && currentY > textHeight && textBounded && !textOneLine && textArcRadius == 0) {
+			if (!rulesInkFit && !roomInkFit && currentY > textHeight && textBounded && !textOneLine && textArcRadius == 0) {
 				if (startingTextSize > collisionMinimumTextSize) {
 					// Does not fit above the active neighboring field. Retry at
 					// a smaller size until it fits; CSV checks the final reduction.
@@ -4351,7 +4357,8 @@ function writeText(textObject, targetContext, measurement) {
 				// that the final renderer applies.
 				if (measurement) {
 					var measuredHeight = currentY;
-					if (rulesInkFit && renderedLines.length) {
+					if (strictBody&&renderedLines.some(line=>line.right>textWidth+.5))return Math.max(1,Math.ceil(textHeight*2+1));
+					if ((rulesInkFit||roomInkFit) && renderedLines.length) {
 						measuredHeight = Math.max(...renderedLines.map(line => line.bottom)) - Math.min(...renderedLines.map(line => line.top));
 					}
 					return Math.max(1, Math.ceil(measuredHeight));
@@ -4400,6 +4407,10 @@ function writeText(textObject, targetContext, measurement) {
 						finalHorizontalAdjust = - horizontalAdjustUnit;
 					}
 				}
+				if(strictBody&&renderedLines.some(line=>line.right+finalHorizontalAdjust+ptShift[0]+permaShift[0]>textWidth+.5)){
+					if(startingTextSize>collisionMinimumTextSize){startingTextSize=Math.max(collisionMinimumTextSize,startingTextSize-1);wrapOffset=null;triedWrapOffsets=[];continue outerloop;}
+					collisionFitFailed=true;
+				}
 				if (cardTextLinesOverlapRegions(renderedLines, collisionFit.regions,
 					ptShift[0] + permaShift[0] + finalHorizontalAdjust, verticalAdjust + ptShift[1] + permaShift[1])) {
 					collisionFit.restricted = true;
@@ -4439,7 +4450,7 @@ function writeText(textObject, targetContext, measurement) {
 				if (drawToPrePTCanvas) {
 					trueTargetContext = prePTContext;
 				}
-				if (textObject.clipToBounds) {
+				if (textObject.clipToBounds||strictBody) {
 					var clipBounds=textObject.rangeClip||textObject;
 					trueTargetContext.save();
 					trueTargetContext.beginPath();
@@ -4458,7 +4469,7 @@ function writeText(textObject, targetContext, measurement) {
 				} else {
 					trueTargetContext.drawImage(paragraphCanvas, textX - canvasMargin + ptShift[0] + permaShift[0] + finalHorizontalAdjust, textY - canvasMargin + verticalAdjust + ptShift[1] + permaShift[1]);
 				}
-				if (textObject.clipToBounds) trueTargetContext.restore();
+				if (textObject.clipToBounds||strictBody) trueTargetContext.restore();
 				drawingText = false;
 			}
 		}
