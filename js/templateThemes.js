@@ -175,6 +175,27 @@
   }
   return duplicates;
  }
+ const headerColors=new Map();
+ async function tintedStageHeader(frame,key){
+  // Sample the unlettered title bar of the matching stock Class frame.
+  if(!headerColors.has(key)){
+   const base=await image('/img/frames/class/'+key+'.png');
+   const sample=document.createElement('canvas');sample.width=sample.height=1;
+   const ctx=sample.getContext('2d');
+   ctx.drawImage(base,base.width*.63,base.height*.066,base.width*.04,base.height*.012,0,0,1,1);
+   const rgb=Array.from(ctx.getImageData(0,0,1,1).data.slice(0,3));
+   const light=rgb.map(v=>Math.round(255*.48+v*.52));
+   headerColors.set(key,'rgb('+light.join(',')+')');
+  }
+  const original=frame.stageHeaderSource||frame.src||'/img/frames/class/header.png';
+  const banner=await image(original);
+  const canvas=document.createElement('canvas');canvas.width=banner.width;canvas.height=banner.height;
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle=headerColors.get(key);ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(banner,0,0);
+  frame.stageHeaderSource=original;
+  return canvas.toDataURL('image/png');
+ }
  async function apply(data,fields,warnings=[]){
   const wallChoice=selection(fields);
   if(data.version==='dungeonModules'&&wallChoice.requested)data.dungeonWallColor=(wallChoice.right?'m':wallChoice.left).toUpperCase();
@@ -185,6 +206,18 @@
    if(duplicates.has(frame))continue;
    const link=settings.enabled&&frame.templateTheme,recipe=stockRecipe(frame,data),localChoice=elementChoice(frame,data,choice,recipe);
    const classRange=(data.rulesRanges||[]).find(range=>frame.visualFamilyId&&range.visualFamilies?.[frame.visualFamilyId]);
+   const stageHeader=data.version==='classRange'&&(frame.classRangeBanner||/^Level\s+\d+ Header$/i.test(frame.name||''));
+   if(stageHeader&&!link&&!frame.fixedAppearance){
+    const variants=classRange?.visualFamilies[frame.visualFamilyId]?.variants;
+    const key=choice.right?'m':choice.left;
+    if(!variants?.[key]){
+     try{
+      const src=await tintedStageHeader(frame,key);
+      changes.push({frame,src,masks:copy(frame.masks||[]),choice:{left:key,right:''}});
+     }catch(error){warnings.push(frame.name+' could not be tinted '+palette[key]+'; saved header retained.');}
+     continue;
+    }
+   }
    if(!link&&classRange&&!frame.fixedAppearance){const family=classRange.visualFamilies[frame.visualFamilyId];if(family.variants?.[localChoice.left]&&(!localChoice.right||family.variants?.[localChoice.right]))changes.push({frame,src:await compose({...family,name:frame.name},{side:'full'},localChoice,data,frame),masks:copy(frame.masks||[]),choice:localChoice});else warnings.push('Class appearance for '+frame.name+' is missing '+palette[localChoice.left]+(localChoice.right?' / '+palette[localChoice.right]:'')+'; its saved image was retained.');continue;}
    if(link){const family=settings.families.find(family=>family.id===link.familyId);if(!family)throw Error('Missing asset family for '+frame.name+'.');changes.push({frame,src:await compose(family,link,localChoice,data,frame),masks:copy(link.masks||[]),recipe,choice:localChoice});continue;}
    if(autoStock&&recipe)changes.push({frame,...await stockArtwork(frame,data,['native','class','legacyRegular'].includes(recipe.kind)?choice:localChoice,recipe),recipe,choice:localChoice});
