@@ -49,11 +49,26 @@
 		shape.strokeStyle='#fff';shape.lineWidth=Math.min(...widths);shape.lineCap='butt';shape.lineJoin='miter';if(!cornerModel){trace(shape);shape.stroke();}
 		// Respect edited rounded/beveled/T geometry throughout the colored walls.
 		var paths=cornerModel?.paths||segments.map(function(s){return s.axis==='horizontal'?[[s.start,s.position],[s.end,s.position]]:[[s.position,s.start],[s.position,s.end]];});
+		// Include both art-side runs in the same silhouette as the room walls.
+		// Local T patches otherwise end midway along the native frame's thicker rim.
+		const embarkEdge=card.csvEmbarkLayout&&envelope&&material.rendered;
+		if(embarkEdge){
+			const y=Math.round(envelope.top*card.height);
+			paths=paths.concat([[[left,y],[envelope.artDivider*card.width,y]],[[left,y],[left,envelope.footerTop*card.height]]]);
+		}
 		paths.forEach(function(path){for(var i=1;i<path.length;i++){var a=path[i-1],b=path[i];var horizontal=Math.abs(a[1]-b[1])<.01,vertical=Math.abs(a[0]-b[0])<.01;if(!horizontal&&!vertical){shape.lineWidth=Math.min(...widths);shape.beginPath();shape.moveTo(a[0],a[1]);shape.lineTo(b[0],b[1]);shape.stroke();continue;}
 			var profile=profileAt(horizontal,(a[0]+b[0])/2,(a[1]+b[1])/2),scale=unit(horizontal),offset=(profile.length/2-profile.anchor)*scale;
 			shape.lineWidth=profile.length*scale;shape.beginPath();shape.moveTo(a[0]+(horizontal?0:offset),a[1]+(horizontal?offset:0));shape.lineTo(b[0]+(horizontal?0:offset),b[1]+(horizontal?offset:0));shape.stroke();
 		}});
 		shape.fillStyle='#fff';cornerModel?.nodes.forEach(function(n){if(Object.keys(n.arms).length<2||!(/^(square|t-)/.test(n.settings.style)))return;var hp=profileAt(true,n.x,n.y),vp=profileAt(false,n.x,n.y);shape.fillRect(n.x-vp.anchor*unit(false),n.y-hp.anchor*unit(true),vp.length*unit(false),hp.length*unit(true));});
+		if(embarkEdge){
+			// Square off the inside of the art corner and snap the shared rim to
+			// one pixel grid on both sides of the upper T.
+			const y=Math.round(envelope.top*card.height),hp=material.top;
+			const edgeBottom=y+Math.round((hp.length-hp.anchor)*unit(true));
+			const reach=Math.ceil(hp.length*unit(true)/2);
+			shape.fillRect(Math.round(left)-reach,y-reach,Math.round(right-left)+reach,edgeBottom-y+reach);
+		}
 		var coverage=shape.getImageData(0,0,canvas.width,canvas.height),output=shape.createImageData(canvas.width,canvas.height),data=coverage.data,w=canvas.width,h=canvas.height,limit=Math.ceil(Math.max(...widths))+2;
 		// Adjacent butt-ended paths can leave a single antialiased seam where
 		// a T arm meets its run. Close only pixels surrounded on opposite sides.
@@ -124,7 +139,10 @@
 		// Normalize the lower run and its native turns together so the old
 		// typeline border cannot remain visible underneath a second dark edge.
 
-		var nativeSections=nativeCorners.slice();
+		// Preserve the original title curve above the centerline. The straight
+		// lower rim is already complete, including the upper-right turn.
+		if(embarkEdge)shape.clearRect(0,0,w,Math.round(envelope.top*h));
+		var nativeSections=nativeCorners.filter(n=>!embarkEdge||!near(n.y,envelope.top*h));
 		if(nativeCorners.length&&envelope)nativeSections.unshift({x:(left+right)/2,y:bottom,arms:{left:(right-left)/2,right:(right-left)/2,up:1},straight:true});
 		nativeSections.forEach(function(n){
 			var hp=profileAt(true,n.x,n.y),vp=profileAt(false,n.x,n.y),ux=unit(false),uy=unit(true);
@@ -563,7 +581,7 @@
 		// Retain the outer pipeline and its corners. Cut the old background
 		// out of the art window instead of painting over the illustration.
 		const ix=Math.round(w*.005),iy=Math.round(h*.0045);
-		const l=left+ix,t=top+iy,r=right-ix,b=bottom-iy;
+		const l=left+ix,t=top,r=right-ix,b=bottom-iy;
 		const srcX=x(.52),srcY=y(.722);
 		if(srcX>=r||srcY>=b||divider>=r||footer>=b)return false;
 		ctx.save();
@@ -571,7 +589,7 @@
 		ctx.rect(l,t,r-l,b-t);ctx.clip('evenodd');
 		ctx.drawImage(frame,0,0);
 		ctx.restore();
-		ctx.drawImage(frame,srcX,t,r-srcX,srcY-t,divider,t,r-divider,footer-t);
+		ctx.drawImage(frame,srcX,t+iy+2,r-srcX,srcY-t-iy-2,divider,t,r-divider,footer-t);
 		ctx.drawImage(frame,l,srcY,r-l,b-srcY,l,footer,r-l,b-footer);
 		return true;
 	}
