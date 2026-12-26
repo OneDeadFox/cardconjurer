@@ -5920,7 +5920,9 @@ function drawCard(backgroundOnly=false) {
 	if (card.version.includes('planeswalker') && typeof planeswalkerPreFrameCanvas !== "undefined") {
 		cardContext.drawImage(planeswalkerPreFrameCanvas, 0, 0, cardCanvas.width, cardCanvas.height);
 	}
-	cardContext.drawImage(frameCanvas, 0, 0, cardCanvas.width, cardCanvas.height);
+	if (!window.DungeonModules?.drawEmbarkFrame?.(cardContext,frameCanvas)) {
+		cardContext.drawImage(frameCanvas, 0, 0, cardCanvas.width, cardCanvas.height);
+	}
 	if (card.version === 'classRange') {
 		card.frames.slice().reverse().forEach(function(frame) {
 			if ((frame.classRangeBanner || (frame.name?.includes('Header') && frame.src === '/img/frames/class/header.png')) && !frame.hidden && frame.image?.complete && frame.image.naturalWidth) {
