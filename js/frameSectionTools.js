@@ -190,28 +190,49 @@
  // A rules background remains the outer container; its attached boxes share its space.
  function moduleId(prefix){return prefix+'-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);}
  function relative(rect,container){return{x:(rect.x-container.x)/container.width,y:(rect.y-container.y)/container.height,width:rect.width/container.width,height:rect.height/container.height};}
+ // The Battle colorless fill is RGB(207,205,204). Keep the white
+ // Prototype's luminance detail, alpha and bevels on a fresh canvas.
+ async function prototypeLayer(color,index=-1,size){
+  const variants=FrameSectionCatalog.styles.find(style=>style.id==='prototype').variants;
+  const tint=color==='c'&&!variants.c,variant=tint?variants.w:variants[color];
+  if(!variant)throw Error('This Prototype color is not available.');
+  const layer=await drawResource(index<0?variant:variant.extras[index],[],size);
+  if(!tint)return layer;
+  const ctx=layer.getContext('2d'),rect=alphaBounds(layer);
+  const x=Math.floor(rect.x*layer.width),y=Math.floor(rect.y*layer.height);
+  const pixels=ctx.getImageData(x,y,Math.ceil(rect.width*layer.width)+1,Math.ceil(rect.height*layer.height)+1);
+  const d=pixels.data;
+  for(let i=0;i<d.length;i+=4){
+   if(!d[i+3])continue;
+   const luma=.2126*d[i]+.7152*d[i+1]+.0722*d[i+2];
+   const tone=luma<=196?luma*205/196:205+(luma-196)*50/59;
+   const strength=Math.min(tone/205,(255-tone)/50);
+   d[i]=tone+2*strength;d[i+1]=tone;d[i+2]=tone-strength;
+  }
+  ctx.putImageData(pixels,x,y);
+  return layer;
+ }
  const prototypeCache=new Map();
  function renderPrototype(left,right,pinlines=true){const key=left+":"+(right||"")+":"+pinlines;if(!prototypeCache.has(key))prototypeCache.set(key,renderPrototypeArtwork(left,right,pinlines).catch(error=>{prototypeCache.delete(key);throw error;}));return prototypeCache.get(key);}
  async function renderPrototypeArtwork(left,right,pinlines){
-  const style=FrameSectionCatalog.styles.find(style=>style.id==='prototype'),variant=style.variants[left];
-  if(!variant)throw Error('Prototype boxes support white, blue, black, red, green and multicolor.');
   // Prototype rules artwork is already a cropped section on a full-card canvas.
   // Its Pinline mask is only a border, not a mask for the complete rules interior.
-  const layer=await drawResource(variant,[]),size={width:layer.width,height:layer.height},primary=alphaBounds(layer);
-  if(right){const other=style.variants[right];if(!other)throw Error('This Prototype color is not available.');await blendColors(layer,await drawResource(other,[],size),primary);}
+  const layer=await prototypeLayer(left),size={width:layer.width,height:layer.height},primary=alphaBounds(layer);
+  if(right)await blendColors(layer,await prototypeLayer(right,-1,size),primary);
+  let rulesLayer=layer;
   if(!pinlines){
    // The stock Prototype outline is baked into the rules PNG. Use its inner
    // texture at the same outer bounds so toggling it never changes the layout.
    const x=primary.x*size.width,y=primary.y*size.height,w=primary.width*size.width,h=primary.height*size.height;
    const insetX=Math.min(w*.08,size.width*11/1500),insetY=Math.min(h*.08,size.height*11/2100),bottom=Math.min(h*.12,size.height*18/2100),interior=canvas(w,h);
    interior.getContext('2d').drawImage(layer,x+insetX,y+insetY,w-2*insetX,h-insetY-bottom,0,0,interior.width,interior.height);
-   layer.getContext('2d').clearRect(0,0,size.width,size.height);layer.getContext('2d').drawImage(interior,x,y,w,h);
+   rulesLayer=canvas(size.width,size.height);rulesLayer.getContext('2d').drawImage(interior,x,y,w,h);
   }
   const crop=source=>{const rect=alphaBounds(source),out=canvas(rect.width*source.width,rect.height*source.height);out.getContext('2d').drawImage(source,rect.x*source.width,rect.y*source.height,rect.width*source.width,rect.height*source.height,0,0,out.width,out.height);return{src:out.toDataURL('image/png'),rect};};
-  const result={...crop(layer),primary,extras:{}};
+  const result={...crop(rulesLayer),primary,extras:{}};
   for(const [index,kind] of ['mana','pt'].entries()){
-   const source=await drawResource(variant.extras[index],[],size);
-   if(right)await blendColors(source,await drawResource(style.variants[right].extras[index],[],size),primary);
+   const source=await prototypeLayer(left,index,size);
+   if(right)await blendColors(source,await prototypeLayer(right,index,size),primary);
    result.extras[kind]=crop(source);
   }
   return result;
@@ -527,7 +548,7 @@
    tagInput.onchange=async event=>{const file=event.target.files[0];if(!file)return;try{const src=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});await attachModuleTag(frame,src,panel);}catch(error){status(panel,error.message||'Could not load the tag image.');}event.target.value='';};
    const group=frame.sectionModule;
    attachment.querySelector('[data-prototype-position]').value=group?.position||'top';attachment.querySelector('[data-prototype-pinlines]').checked=group?.pinlines!==false;
-   for(const selector of ['[data-prototype-color]','[data-prototype-right]'])for(const key of Object.keys(FrameSectionCatalog.styles.find(style=>style.id==='prototype').variants)){const option=document.createElement('option');option.value=key;option.textContent=colors[key];attachment.querySelector(selector).appendChild(option);}
+   for(const selector of ['[data-prototype-color]','[data-prototype-right]'])for(const key of Object.keys({...FrameSectionCatalog.styles.find(style=>style.id==='prototype').variants,c:true})){const option=document.createElement('option');option.value=key;option.textContent=colors[key];attachment.querySelector(selector).appendChild(option);}
    const initialColor=group?.left||frame.sectionAppearance?.left||colorOf(frame);attachment.querySelector('[data-prototype-color]').value=['w','u','b','r','g','m'].includes(initialColor)?initialColor:'m';
    attachment.querySelector('[data-prototype-right]').value=group?.right||'u';attachment.querySelector('[data-prototype-split]').checked=!!group?.right;attachment.querySelector('[data-prototype-right-row]').hidden=!group?.right;
    attachment.querySelector('[data-prototype-split]').onchange=event=>{attachment.querySelector('[data-prototype-right-row]').hidden=!event.target.checked;};
@@ -551,5 +572,5 @@
   panel.querySelector('[data-section-browse]').onclick=async()=>{if(typeof availableFrames==='undefined'||typeof selectedFrameIndex==='undefined'||!availableFrames[selectedFrameIndex]){status(panel,'Choose a frame asset in Browse Frames first.');return;}const resource=availableFrames[selectedFrameIndex],ok=await apply(frame,{role:sectionRole,style:'browse',browseResource:clone(resource),left:colorOf(resource),right:'',crown:false,pinlines:panel.querySelector('[data-section-pinlines]').checked,opacity:panel.querySelector('[data-section-opacity]').value,fitTitleText:false},panel);if(ok)mount(container,frame);};
   insertAppearance(container,panel);
  }
- window.FrameSectionTools={attachModuleTag,role,apply,changeCrown,attachPrototype,updatePrototype,renderPrototype,fitUniformText,sectionLayouts,syncRuleModules,mount,sync,cutouts,restoreAppearance,insertFields,renderStyle,renderCrownArtwork,originalRectangle,fieldDefinitions};
+ window.FrameSectionTools={attachModuleTag,role,apply,changeCrown,attachPrototype,updatePrototype,prototypeLayer,renderPrototype,fitUniformText,sectionLayouts,syncRuleModules,mount,sync,cutouts,restoreAppearance,insertFields,renderStyle,renderCrownArtwork,originalRectangle,fieldDefinitions};
 })();
