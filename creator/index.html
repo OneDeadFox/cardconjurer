@@ -1166,7 +1166,10 @@
 								<h5 id='csv-template-status' class='padding margin-bottom input-description'>No fallback template captured. Rows with a saved Template name can still render.</h5>
 
 								<h5 class='padding margin-bottom input-description'>Check all included rows or export the card images.</h5>
-								<button id='csv-batch-export' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch();'>Generate and Download CSV Batch</button>
+								<div class="margin-bottom" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+									<button id='csv-batch-export' class='input' style='flex:1 1 230px;width:auto' onclick='CSVCardBuilder.exportBatch();'>Generate and Download CSV Batch</button>
+									<label style="white-space:nowrap;cursor:pointer"><input type="checkbox" id="csv-batch-margin"> Add ⅛″ margin</label>
+								</div>
 								<button id='csv-batch-conformance' class='input margin-bottom' onclick='CSVCardBuilder.exportBatch(true);'>Run Conformance Batch (Report Only)</button>
 								<progress id='csv-batch-progress' class='margin-bottom' max='1' value='0' style='width:100%;'></progress>
 								<h5 id='csv-batch-status' class='padding input-description'>Batch generation uses session memory and does not add cards to local storage.</h5>

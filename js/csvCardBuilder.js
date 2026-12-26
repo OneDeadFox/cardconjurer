@@ -2781,6 +2781,25 @@
 		showCSVPreviewStatus(selectedResult,prepared.renderResult,restoreFace,rowIndex);
 	}
 
+	function batchMarginCanvas(source,extension,data) {
+		// cardImageExportCanvas has already rotated landscape faces to portrait.
+		if (!extension) return source;
+		var w=Math.min(data.width,data.height), h=Math.max(data.width,data.height);
+		var inset=Math.round(w/20); // 1/8 inch at the 2.5 inch trim width
+		var output=document.createElement('canvas');
+		output.width=w+2*inset;
+		output.height=h+2*inset;
+		var ctx=output.getContext('2d');
+		ctx.fillStyle='#000';
+		ctx.fillRect(0,0,output.width,output.height);
+		// Center an existing bleed without adding it to the trim dimensions.
+		ctx.drawImage(source,Math.round((output.width-source.width)/2),Math.round((output.height-source.height)/2));
+		// Generic Margins uses 66px and 60px around its 1500x2100 opening.
+		var x=Math.round(w*.044),y=Math.round(h/35);
+		ctx.drawImage(extension,inset-x,inset-y,w+2*x,h+2*y);
+		return output;
+	}
+
 	async function exportBatch(conformanceOnly) {
 		conformanceOnly = conformanceOnly === true;
 		var status = document.querySelector('#csv-batch-status');
@@ -2872,6 +2891,9 @@
 		var selectedFaceElement = document.querySelector('#csv-card-preview-face');
 		var selectedFace = selectedFaceElement ? selectedFaceElement.value : 'front';
 		button.disabled = true;
+		var marginToggle=document.querySelector('#csv-batch-margin'),extension=null;
+		var addMargin=!conformanceOnly && !!marginToggle?.checked;
+		if(marginToggle)marginToggle.disabled=true;
 		if (conformanceButton) conformanceButton.disabled = true;
 		var directoryHandle = null;
 		var usesFolderPicker = !conformanceOnly && typeof window.showDirectoryPicker === 'function';
@@ -2944,7 +2966,7 @@
 									// Test for a tainted canvas without encoding or saving any PNG.
 									cardCanvas.getContext('2d').getImageData(0, 0, 1, 1);
 								} else {
-									var pngBlob = await canvasToBlob(cardImageExportCanvas());
+									var pngBlob = await canvasToBlob(batchMarginCanvas(cardImageExportCanvas(),extension,card));
 									zip.file(identity.imageName, pngBlob);
 								}
 								addedCards++;
@@ -3003,6 +3025,12 @@
 					usesFolderPicker = false;
 				}
 			}
+			if(addMargin){
+				extension=new Image();
+				extension.src='/img/frames/margins/blackBorderExtension.png';
+				try { await extension.decode(); }
+				catch(error){throw new Error('Could not load the ⅛-inch Black Extension margin template.');}
+			}
 			var retryEntries = await runPass(entries, minimumPt, false);
 			if (conformanceOnly) {
 				var reportText = detailedConformanceReport(conformanceRecords, totalCards, minimumPt);
@@ -3059,6 +3087,7 @@
 			try { await restoreSelectedCSVCard(selectedRowIndex, selectedFace); }
 			catch (error) { console.warn('Could not restore selected CSV preview:', error); }
 			button.disabled = false;
+			if(marginToggle)marginToggle.disabled=false;
 			if (conformanceButton) conformanceButton.disabled = false;
 		}
 	}
