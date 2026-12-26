@@ -3974,6 +3974,14 @@ function writeText(textObject, targetContext, measurement) {
 						manaSymbol = getManaSymbol(possibleCode) || getManaSymbol(possibleCode.split('').reverse().join(''));
 					} 
 
+					// Flush the current line before queuing an inline room symbol.
+					// Retry this token on the empty line, preserving its color and spacing.
+					var inlineAdvance=manaSymbol.width*textSize*.78+2*((manaSymbol.custom?0:textSize*.04)+textManaSpacing);
+					if(roomInkFit&&!textManaCost&&!textOneLine&&!textObject.manaPlacement&&!textObject.manaLayout&&
+						currentX>startingCurrentX&&currentX+inlineAdvance>textWidth+.01){
+						newLine=true;
+						tokenIndex--;
+					}else{
 					var origManaSymbolColor = manaSymbolColor;
 					if (manaSymbol.matchColor && !manaSymbolColor && textColor !== 'black') {
 						manaSymbolColor = textColor;
@@ -4051,6 +4059,7 @@ function writeText(textObject, targetContext, measurement) {
 					currentX += manaSymbolWidth + manaSymbolSpacing * 2;
 
 					manaSymbolColor = origManaSymbolColor;
+					}
 				} else {
 					wordToWrite = word;
 				}

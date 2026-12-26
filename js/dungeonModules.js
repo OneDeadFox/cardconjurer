@@ -378,7 +378,7 @@
 		if(all){card.dungeonVerticalPadding=settings;modules().forEach(function(r){delete r.verticalPadding;});}else room.verticalPadding=settings;
 		render();commit(before,all?'Set all room vertical padding':'Set room vertical padding');
 	}
-	const fittedRoomInsets=new WeakMap();
+	const fittedRoomInsets=new WeakMap(),fitReasons=new WeakMap();
 	function roomPadding(room,data=card) {
 		var box=room.bounds,explicit=Number.isFinite(room.padding)?room.padding:data.dungeonPadding;
 		var value=Number.isFinite(explicit)?Math.max(0,explicit):data.height*.0381*.5,vertical=(room.verticalPadding||data.dungeonVerticalPadding||{});
@@ -488,6 +488,7 @@
 				var preferredTop=pad.explicit?pad.requestedTop:Math.min(padding,measured*.06/.88),preferredBottom=pad.explicit?pad.requestedBottom:Math.min(padding,measured*.06/.88);
 				var top=Math.max(record.clearance.top,compact?0:preferredTop),bottom=Math.max(record.clearance.bottom,compact?0:preferredBottom);
 				record.insets={top:top,bottom:bottom};
+				record.tooWide=measured>available*2;
 				record.minimum=Math.max(20,Math.ceil(measured+top+bottom+2));
 			});
 			var positions=[0];
@@ -525,12 +526,20 @@
 		function overflow(raw,positions){return raw[raw.length-1]>available+.01&&!hasLocks || positions[positions.length-1]>available+.01 || records.some(function(r){return positions[r.end]-positions[r.start]<r.minimum-.01;});}
 		var reduction=0,limit=Math.max(0,Math.floor(common-1)),raw,positions;
 		function attempt(n,compact){raw=solve(n,compact);positions=constrain(raw);return !overflow(raw,positions);}
-		// At each candidate font size, reclaim padding before shrinking lettering.
-		if(!attempt(0,false)&&!attempt(0,true)){
-			var low=1,high=limit;reduction=limit;
-			while(low<=high){var mid=Math.floor((low+high)/2);if(attempt(mid,true)){reduction=mid;high=mid-1;}else low=mid+1;}
+		// Wrapping around symbols can make a larger size fit after a smaller one fails.
+		var reason='';
+		if(!attempt(0,false)){
+			for(reduction=0;reduction<=limit;reduction++){
+				if(attempt(reduction,true))break;
+				var wide=records.filter(r=>r.tooWide);
+				var blocked=wide.length?wide:records.filter(r=>positions[r.end]-positions[r.start]<r.minimum-.01);
+				reason=(wide.length?'horizontal overflow in ':'vertical space shared by ')+
+					(blocked.length?blocked:records).map(r=>r.room.name).join(', ')+' at '+(common-reduction)+' px';
+			}
+			reduction=Math.min(limit,reduction);
 			if(!attempt(reduction,false))attempt(reduction,true);
 		}
+		if(typeof measure==='function')fitReasons.set(card,reason);
 		card.dungeonAutoFitOverflow=overflow(raw,positions);
 		var changed=false;
 		records.forEach(function(record){var box=record.room.bounds,y=envelope.top+positions[record.start]/height,h=(positions[record.end]-positions[record.start])/height;
@@ -748,5 +757,5 @@
 		refresh();
 	}
 	function remove(roomId) { var before=snapshot(),index=modules().findIndex(function(room){return room.id===roomId;});if(index<0)return;var room=modules().splice(index,1)[0];delete card.text[room.textKey];selectedId=modules()[Math.min(index,modules().length-1)]?.id||'';loadTextOptions(card.text,true);render();commit(before,'Delete dungeon room'); }
-	window.DungeonModules={capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setAlignment:setAlignment,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,drawDoorMarkers:drawDoorMarkers,toGrid:toGrid,grid:grid};
+	window.DungeonModules={fitReason:()=>fitReasons.get(card)||'',capturePipelineMaterial:capturePipelineMaterial,applyCsvRooms:applyCsvRooms,initialize:initialize,mount:mount,render:render,reflow:reflow,setAutoFit:setAutoFit,setRoomLock:setRoomLock,setHeightLock:setHeightLock,setPadding:setPadding,setAlignment:setAlignment,setVerticalPadding:setVerticalPadding,roomPadding:roomPadding,refresh:refresh,modules:modules,selected:selected,select:function(roomId){selectedId=roomId;refresh();},remove:remove,snapRoom:snapRoom,syncRoom:syncRoom,textVerticalArea:textVerticalArea,doorways:doorways,wallSegments:wallSegments,drawWalls:drawWalls,drawDoorMarkers:drawDoorMarkers,toGrid:toGrid,grid:grid};
 })();

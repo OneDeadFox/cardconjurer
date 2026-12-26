@@ -2500,7 +2500,7 @@
 			var overLimit=!!(fit && body && Number.isFinite(fit.printPt) && fit.printPt < limit);
 			if (!unmeasured && !overLimit && !fit?.failed) return [];
 			return [Object.assign({},identity,{field:fit?.label || field.name || key,reduction:fit?.reduction || 0,
-				limit:limit,printPt:fit?.printPt ?? null,failed:!!fit?.failed,overLimit:overLimit,unmeasured:unmeasured,obstacles:fit?.obstacles || []})];
+				roomReason:card.version==='dungeonModules'?window.DungeonModules?.fitReason?.():null,limit:limit,printPt:fit?.printPt ?? null,failed:!!fit?.failed,overLimit:overLimit,unmeasured:unmeasured,obstacles:fit?.obstacles || []})];
 		});
 	}
 
@@ -2509,7 +2509,7 @@
 			? 'still overlaps ' + failure.obstacles.join(' and ') + ' at the smallest available size'
 			: 'still exceeds its text box at the smallest available size';
 		if (failure.unmeasured) return 'rendered text size could not be verified';
-		return 'needs −' + failure.reduction + ' px; printed ' + failure.printPt.toFixed(3) + ' pt; minimum ' + failure.limit + ' pt';
+		return 'needs −' + failure.reduction + ' px; printed ' + failure.printPt.toFixed(3) + ' pt; minimum ' + failure.limit + ' pt'+(failure.roomReason?' (shared font limited by '+failure.roomReason+')':'');
 	}
 
 	function isRetryableTextFailure(failures) {
