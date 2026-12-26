@@ -6053,6 +6053,8 @@ function cardImageExportCanvas(source=cardCanvas) {
 	return output;
 }
 function downloadCard(alt = false, jpeg = false) {
+	const blocked=window.CSVCardBuilder?.bodyTextExportBlock();
+	if(blocked){notify('Download blocked. '+blocked,10);return;}
 	if (card.infoArtist.replace(/ /g, '') == '' && !card.artSource.includes('/img/blank.png') && !card.artZoom == 0) {
 		notify('You must credit an artist before downloading!', 5);
 	} else {
@@ -6144,7 +6146,7 @@ async function bulkDownloadZip() {
             ImageLoadTracker.start();
             FontLoadTracker.start();
             await loadCard(key);
-            drawText();
+            await drawText();
             
             const imagePromise = ImageLoadTracker.waitForAll();
             const fontPromise = FontLoadTracker.waitForAll();
@@ -6154,6 +6156,8 @@ async function bulkDownloadZip() {
             drawCard();
             
             const imageName = getCardName() + '.png';
+            const blocked=window.CSVCardBuilder?.bodyTextExportBlock();
+            if(blocked){notify('Skipped '+key+'. '+blocked,10);continue;}
             const imageData = cardImageExportCanvas().toDataURL('image/png').split(',')[1];
             
             zip.file(imageName, imageData, { base64: true });
