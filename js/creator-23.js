@@ -2913,6 +2913,13 @@ function cardPowerToughnessCollisionRects() {
 	var frameRects = (card.frames || []).filter(function (frame) {
 		if (!frame || frame.hidden || Number(frame.opacity) === 0) return false;
 		var label = normalizeCardTextSemantic((frame.componentLabel || '') + ' ' + (frame.name || ''));
+		// The alternate badge is named e.g. "White Prototype P/T".
+		if (label.endsWith('prototypept') && card.text?.pt2 && !card.text.pt2.hidden &&
+			frame.image?.complete && frame.image.naturalWidth && frame.image.naturalHeight) {
+			// A transparent full-card asset is unusable if its ink cannot be read.
+			const ink = cardPowerToughnessImageBounds(frame.image);
+			return ink.width < 1 || ink.height < 1 || frame.bounds?.height < 1;
+		}
 		return label.includes('powertoughness') || /^pt(inner|box|frame|background)/.test(label);
 	}).map(function (frame) {
 		var bounds = frame.bounds || {};
