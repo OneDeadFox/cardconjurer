@@ -3406,7 +3406,9 @@ function writeText(textObject, targetContext, measurement) {
 	var strictBody=roomInkFit||!!window.RulesRange?.isTakePointBodyField(textObject);
 	// Ordinary horizontal rules use visible ink, not the final empty line advance.
 	// Leave special/rotated/explicitly shifted layouts on their existing path.
-	var rulesInkFit = collisionFit.role === 'rules' && !roomInkFit && !textObject.oneLine &&
+	var stageInkFit = window.RulesRange?.stageBody?.(textObject,collisionFit.key) &&
+		!textObject.oneLine && !textObject.rangeClip && !textObject.rotation && !textObject.arcRadius && !textObject.vertical;
+	var rulesInkFit = stageInkFit || collisionFit.role === 'rules' && !roomInkFit && !textObject.oneLine &&
 		!textObject.rotation && !textObject.arcRadius && !textObject.vertical && !textObject.rangeClip &&
 		!textObject.noVerticalCenter && !/(?:\/\/\/|\{(?:up|down|permashift|ptshift|rotate|roll|bar|flavor|oldflavor|divider|indent|\/indent))/i.test(String(textObject.text||''));
 	var collisionFitFailed = false;
@@ -4403,6 +4405,7 @@ function writeText(textObject, targetContext, measurement) {
 						collisionFitFailed = true;
 					} else {
 						verticalAdjust = (textHeight - inkTop - inkBottom) / 2;
+						if (stageInkFit) verticalAdjust = Math.ceil(verticalAdjust);
 					}
 				}
 				// Dungeon rooms balance visible ink inside their safe padded area,
