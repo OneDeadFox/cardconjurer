@@ -36,9 +36,22 @@
  }
  async function compose(family,link,choice,data,frame){
   const left=link.side==='right'?(choice.right||choice.left):choice.left,right=link.side==='full'?choice.right:'';
-  const a=family.variants?.[left],b=right?family.variants?.[right]:null;
+  // Reuse the custom boss geometry when an older project lacks a colorless pipeline.
+  // Only tint a fresh raster, never the saved multicolor source.
+  const neutral=left==='c'&&!right&&!family.variants?.c&&data.version==='battle'&&
+   /^boss pipeline$/i.test((family.name||'').trim());
+  const a=neutral?family.variants?.m:family.variants?.[left],b=right?family.variants?.[right]:null;
   if(!a||right&&!b)throw Error('Asset family “'+family.name+'” is missing '+(!a?palette[left]:palette[right])+'.');
   let source=await raster(a,link.sourceRegion),second=b?await raster(b,link.sourceRegion):null;
+  if(neutral){
+   const ctx=source.getContext('2d'),pixels=ctx.getImageData(0,0,source.width,source.height),rgba=pixels.data;
+   for(let i=0;i<rgba.length;i+=4){
+    if(!rgba[i+3])continue;
+    const gray=Math.round(.2126*rgba[i]+.7152*rgba[i+1]+.0722*rgba[i+2]);
+    rgba[i]=rgba[i+1]=rgba[i+2]=gray;
+   }
+   ctx.putImageData(pixels,0,0);
+  }
   if(frame.resizeContainerRaster&&/pinline|pipeline/i.test(frame.componentKind||frame.name||'')){const reference=await raster(frame);source=fitPipeline(source,reference);if(second)second=fitPipeline(second,reference);}
   if(data.version==='dungeonModules'&&/pinline|pipeline/i.test(frame.componentKind||frame.name||family.name||'')){
    delete frame.dungeonPipelineMaterials;
