@@ -3542,6 +3542,21 @@ function writeText(textObject, targetContext, measurement) {
 	var drawingText = true;
 	var wrapOffset = null;
 	var triedWrapOffsets = [];
+	var regularFit = rulesInkFit && !measurement && card.version === 'm15Regular' &&
+		card.text.rules === textObject && !textObject.rangeUniformTextSize && !textObject.lineSpacing;
+	var compactParagraphs = false;
+	function retryRegularSpacing() {
+		// Try the first whole pixel at 7 pt and smaller sizes before shrinking.
+		if (regularFit && !compactParagraphs && startingTextSize + fontSizeModifier <= Math.ceil(card.height / 36)
+			&& splitText.includes('{line}')) {
+			compactParagraphs = true;
+			wrapOffset = null;
+			triedWrapOffsets = [];
+			return true;
+		}
+		compactParagraphs = false;
+		return false;
+	}
 	//Repeatedly tries to draw the text at smaller and smaller sizes until it fits
 	outerloop: while (drawingText) {
 		collisionFitFailed = false;
@@ -3699,7 +3714,7 @@ function writeText(textObject, targetContext, measurement) {
 				if (possibleCode == 'line') {
 					newLine = true;
 					startingCurrentX = 0;
-					newLineSpacing = textSize * 0.35;
+					newLineSpacing = textSize * (compactParagraphs ? 0.12 : 0.35);
 				} else if (possibleCode == 'lns' || possibleCode == 'linenospace') {
 					newLine = true;
 				} else if (possibleCode == 'bullet' || possibleCode == '•') {
@@ -4405,6 +4420,7 @@ function writeText(textObject, targetContext, measurement) {
 					var inkTop = Math.min(...renderedLines.map(line => line.top));
 					var inkBottom = Math.max(...renderedLines.map(line => line.bottom));
 					if (inkBottom - inkTop > textHeight + .5) {
+						if (retryRegularSpacing()) continue outerloop;
 						if (startingTextSize > collisionMinimumTextSize) {
 							startingTextSize = Math.max(collisionMinimumTextSize, startingTextSize - 1);
 							wrapOffset = null; triedWrapOffsets = []; continue outerloop;
@@ -4413,6 +4429,18 @@ function writeText(textObject, targetContext, measurement) {
 					} else {
 						verticalAdjust = (textHeight - inkTop - inkBottom) / 2;
 						if (stageInkFit) verticalAdjust = Math.ceil(verticalAdjust);
+					// Use spare leading above the paragraph to clear a lower badge
+					// before adding a wrapped line. Never move ink outside the field.
+					if (regularFit && collisionFit.regions.length && textAlign === 'left' && textJustify === 'left') {
+						var safeY = verticalAdjust;
+						for (const region of collisionFit.regions) {
+							for (const line of renderedLines) {
+								if (line.right + ptShift[0] + permaShift[0] > region.left)
+									safeY = Math.min(safeY, region.top - line.bottom - ptShift[1] - permaShift[1] - 1);
+							}
+						}
+						if (safeY + inkTop >= 0) verticalAdjust = safeY;
+					}
 					}
 				}
 				// Dungeon rooms balance visible ink inside their safe padded area,
@@ -4461,6 +4489,7 @@ function writeText(textObject, targetContext, measurement) {
 						wrapOffset = verticalAdjust;
 						continue outerloop;
 					}
+					if (retryRegularSpacing()) continue outerloop;
 					if (startingTextSize > collisionMinimumTextSize) {
 						startingTextSize = Math.max(collisionMinimumTextSize, startingTextSize - 1);
 						wrapOffset = null;
