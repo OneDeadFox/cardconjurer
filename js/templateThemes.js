@@ -153,7 +153,13 @@
     if(!style)throw Error('Cannot identify the stock crown style.');
     src=await FrameSectionTools.renderCrownArtwork(style,color,frame.sectionCrown.pinlines,frame.sectionCrown.backing);
    }else{
-    const style=catalog.find(item=>item.id===recipe.style);if(!style?.variants[color])throw Error('Stock '+recipe.style+' has no '+palette[color]+' asset.');
+    let style=catalog.find(item=>item.id===recipe.style);
+    // Resolve only this render so the saved boss remains on its original style.
+    if(color==='c' && !style?.variants.c && recipe.style==='borderless' && recipe.role==='rules' &&
+       data.version==='battle' && data.bossFrameSettings){
+     style=catalog.find(item=>item.id==='borderless-alt' && item.variants.c);
+    }
+    if(!style?.variants[color])throw Error('Stock '+recipe.style+' has no '+palette[color]+' asset.');
     if(recipe.kind==='native'){src=style.variants[color].src;masks=copy(frame.masks||[]);}
     else src=(await FrameSectionTools.renderStyle(style,recipe.role,color,'',!!frame.sectionAppearance?.pinlines,false,{clearSymbol:!!frame.bossSymbolCleared})).src;
    }
