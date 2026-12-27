@@ -165,6 +165,17 @@
     const style=catalog.find(item=>item.id===(type&&type!=='auto'?type:owner?.sectionAppearance?.crownStyle||owner?.sectionAppearance?.style||stockRecipe(owner||{},data)?.style||(data.version==='battle'?'battle':'regular')));
     if(!style)throw Error('Cannot identify the stock crown style.');
     src=await FrameSectionTools.renderCrownArtwork(style,color,frame.sectionCrown.pinlines,frame.sectionCrown.backing);
+    // Match the neutral loot panel using fresh crown art on each render.
+    if(color==='c' && data.version==='battle' && data.bossFrameSettings){
+     const crown=await raster({src}),ctx=crown.getContext('2d');
+     const pixels=ctx.getImageData(0,0,crown.width,crown.height),rgba=pixels.data;
+     for(let i=0;i<rgba.length;i+=4){
+      if(!rgba[i+3])continue;
+      rgba[i]*=.9;rgba[i+1]*=.9;rgba[i+2]*=.9;
+     }
+     ctx.putImageData(pixels,0,0);
+     src=crown.toDataURL('image/png');
+    }
    }else{
     let style=catalog.find(item=>item.id===recipe.style);
     // Resolve only this render so the saved boss remains on its original style.
