@@ -429,12 +429,11 @@
 		if(Number.isFinite(range?.maxFontReduction))maxReduction=Math.min(maxReduction,Math.max(0,Math.floor(range.maxFontReduction)));
 		var responsive=range&&range.autoSizeModules&&range.direction!=='horizontal';
 		var cached=responsive?renderedModulePlans.get(range):null;
-		var start=responsive&&cached?Math.max(0,...cached.plan.reductions.filter(Number.isFinite)):0;
-		start=Math.min(start,maxReduction);
 		function setSize(reduction){
 			var plan=null;
 			if(responsive){
 				plan=solveRenderedPlan(range,measure,reduction);
+				if(!plan.fits && reduction<maxReduction)return false;
 				renderedModulePlans.set(range,{signature:renderedPlanSignature(range),plan:plan});
 				syncElements({redraw:false,schedule:false});
 			}
@@ -451,17 +450,15 @@
 			for(var item of pair)if(String(item.field.text||'').trim()&&!await fits(item.field,item.key))good=false;
 			return good;
 		}
-		async function attempt(reduction){var planFits=setSize(reduction),textFits=await check();return planFits&&textFits;}
-		// Reuse the current responsive plan when it already fits the real layout.
-		if(responsive&&cached&&cached.plan.fits&&pair.every(item=>item.field.rangeUniformTextSize&&baseFontPixels(item.field)-Number(item.field.rangeFontReduction||0)===common-start)){
-			if(await check())return false;
-		}else if(await attempt(start))return !!responsive;
-		var low=start+1,high=maxReduction,best=maxReduction,found=false;
-		while(low<=high){
-			var candidate=Math.floor((low+high)/2);
-			if(await attempt(candidate)){found=true;best=candidate;high=candidate-1;}else low=candidate+1;
+		// Wrapping near a badge can make adjacent sizes alternate between
+		// fitting and overflowing. A cached success is not an upper bound.
+		for(var reduction=0;reduction<=maxReduction;reduction++){
+			if(!setSize(reduction))continue;
+			if(await check()){
+				return !!responsive && (!cached || cached.plan.reductions.some(value=>value!==reduction) ||
+					cached.plan.minimums.some((value,i)=>value!==renderedModulePlans.get(range).plan.minimums[i]));
+			}
 		}
-		setSize(found?best:maxReduction);
 		return !!responsive;
 	}
 
