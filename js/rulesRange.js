@@ -34,8 +34,12 @@
 			for(var prop of ['frameAnchor','rangeClip'])if(item.field[prop]){delete item.field[prop];changed=true;}
 			var x=Math.max(card.width*.008,Number(entry.offset.x)||0);
 			var width=Math.max(1,Math.min(Number(entry.offset.width)||totalWidth,totalWidth-x-card.width*.008));
-			var y=Math.max(index===0?card.height*.018:card.height*.003,Number(entry.offset.y)||0);
-			var bottom=Math.max(index===0?card.height*.022:card.height*.004,Number(entry.fitHeight)||0);
+			// Recompute both insets on every variant switch, including saved ranges
+			// that already carry the full reminder's larger offsets.
+			var reminder=String(item.field.text||'').replace(/\{[^}]*\}/g,'').trim();
+			var compact=index===0 && /^take\s+point\b/i.test(reminder) && reminder.length<=85;
+			var y=compact?card.height*.010:Math.max(index===0?card.height*.018:card.height*.003,Number(entry.offset.y)||0);
+			var bottom=compact?card.height*.012:Math.max(index===0?card.height*.022:card.height*.004,Number(entry.fitHeight)||0);
 			if(entry.offset.x!==x||entry.offset.width!==width||entry.offset.y!==y||entry.fitHeight!==bottom){Object.assign(entry.offset,{x:x,y:y,width:width});entry.fitHeight=bottom;changed=true;}
 			if(index===0){
 				var background=module.elements.find(e=>e.kind==='frame'&&e.layoutOnly&&e.relative&&/\bprototype\s+rules\b/i.test(elementTarget(e)?.name||''));
