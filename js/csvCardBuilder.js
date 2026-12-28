@@ -598,9 +598,26 @@
 		};
 	}
 
+	// Some sheets put Aura and Equipment in Card Type 2. Move only
+	// those matching subtypes across the separator, keeping other types intact.
+	function normalizeAttachmentType(line) {
+		if (!line || !/\b(?:Aura|Equipment)\b/i.test(line)) return line;
+		var parts = line.split(/\s*(?:—|–|\{-\})\s*|\s+-\s*/);
+		var types = parts.shift().trim().split(/\s+/);
+		var moved = types.filter(function (word) {
+			var parent = /^Aura$/i.test(word) ? 'enchantment' : /^Equipment$/i.test(word) ? 'artifact' : '';
+			return parent && types.some(type => type.toLowerCase() === parent);
+		});
+		if (!moved.length) return line;
+		var subtypes = moved.concat(parts.join(' ').trim().split(/\s+/)).filter(Boolean);
+		return types.filter(type => !moved.includes(type)).join(' ') + ' — ' +
+			subtypes.filter((word,i) => !moved.some(m => m.toLowerCase() === word.toLowerCase()) ||
+				subtypes.findIndex(other => other.toLowerCase() === word.toLowerCase()) === i).join(' ');
+	}
+
 	function assembleTypeLine(fields) {
 		if (hasOwn(fields, 'typeLine')) {
-			return fields.typeLine;
+			return normalizeAttachmentType(fields.typeLine);
 		}
 
 		var supertypes = ['supertype1', 'supertype2', 'supertype3'].map(function (key) {
@@ -615,9 +632,9 @@
 
 		var mainTypes = supertypes.concat(cardTypes).join(' ').trim();
 		if (subtypes.length) {
-			return mainTypes + (mainTypes ? ' — ' : '') + subtypes.join(' ');
+			return normalizeAttachmentType(mainTypes + (mainTypes ? ' — ' : '') + subtypes.join(' '));
 		}
-		return mainTypes;
+		return normalizeAttachmentType(mainTypes);
 	}
 
 	function assembleRules(fields, alternate) {
@@ -789,7 +806,7 @@
 			setTextbox(cardData, 'mana2', fields.altManaCost, warnings);
 		}
 		if (hasOwn(fields, 'altTypeLine')) {
-			setTextbox(cardData, 'type2', fields.altTypeLine, warnings);
+			setTextbox(cardData, 'type2', normalizeAttachmentType(fields.altTypeLine), warnings);
 		}
 		if (!takePointLayout && isMapped(fields, ['altAbility1', 'altAbility2', 'altAbility3', 'altAbility4', 'altFlavorText'])) {
 			setTextbox(cardData, 'rules2', assembleRules(fields, true), warnings);
