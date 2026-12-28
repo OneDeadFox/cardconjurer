@@ -2072,6 +2072,47 @@
 		}, 30000);
 	}
 
+	async function saveBatchZip(zip, name, directory) {
+		// Avoid JSZip's single contiguous allocation for the complete archive.
+		var stream = zip.generateInternalStream({type:'uint8array', compression:'STORE', streamFiles:true});
+		var writer = directory ? await (await directory.getFileHandle(name, {create:true})).createWritable() : null;
+		var parts = [], bytes = 0, pending = Promise.resolve();
+		function flush() {
+			var block = new Blob(parts);
+			parts = [];
+			bytes = 0;
+			pending = pending.then(function () { return writer.write(block); });
+			return pending;
+		}
+		try {
+			await new Promise(function (resolve, reject) {
+				stream.on('data', function (chunk) {
+					parts.push(chunk);
+					bytes += chunk.length;
+					if (writer && bytes >= 4 * 1024 * 1024) {
+						stream.pause();
+						try { flush().then(function () { stream.resume(); }, reject); }
+						catch (error) { reject(error); }
+					}
+				});
+				stream.on('error', reject);
+				stream.on('end', resolve);
+				stream.resume();
+			});
+			if (writer) {
+				if (bytes) flush();
+				await pending;
+				await writer.close();
+			} else {
+				downloadBlob(new Blob(parts, {type:'application/zip'}), name);
+				await new Promise(function (resolve) { setTimeout(resolve, 300); });
+			}
+		} catch (error) {
+			if (writer) { try { await writer.abort(); } catch (_) {} }
+			throw Error('Could not save ' + name + '. ' + error.message + ' Check free disk space or retry with smaller stages.');
+		}
+	}
+
 	async function writeBlobToDirectory(directoryHandle, fileName, blob) {
 		var fileHandle = await directoryHandle.getFileHandle(fileName, {create: true});
 		var writable = await fileHandle.createWritable();
@@ -3032,13 +3073,7 @@
 						var safeChunkName = sanitizeBaseName(rawChunkName, 'Unassigned') + (isRetry ? ' - Retry' : '') + stageSuffix;
 						var zipName = uniqueFileName(safeChunkName, '.zip', usedZipNames);
 						status.textContent = stageLabel + 'Packaging ' + zipName + '…';
-						var zipBlob = await zip.generateAsync({type:'blob', compression:'STORE'});
-						if (usesFolderPicker && directoryHandle) {
-							await writeBlobToDirectory(directoryHandle, zipName, zipBlob);
-						} else {
-							downloadBlob(zipBlob, zipName);
-							await new Promise(function (resolve) { setTimeout(resolve, 300); });
-						}
+						await saveBatchZip(zip, zipName, usesFolderPicker ? directoryHandle : null);
 						exportedImages += addedCards;
 						exportedZipCount++;
 					}
