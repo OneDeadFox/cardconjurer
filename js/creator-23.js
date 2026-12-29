@@ -3491,7 +3491,7 @@ function writeText(textObject, targetContext, measurement) {
 		rawText = rawText.replace(/{flavor}/g, '{oldflavor}{fontsize-20}{fontgillsansbolditalic}');
 	} else if (card.version == 'dossier') {
 		rawText = rawText.replace(/{flavor}(.*)/g, function(v) { return '{/indent}{lns}{bar}{lns}{fixtextalign}' + v.replace(/{flavor}/g, '').toUpperCase(); });
-	} else if (!card.showsFlavorBar) {
+	} else if (!card.showsFlavorBar && !textObject.csvSingleLineFlavor) {
 		rawText = rawText.replace(/{flavor}/g, '{oldflavor}');
 	}
 
@@ -3725,6 +3725,11 @@ function writeText(textObject, targetContext, measurement) {
 					var barHeight = scaleHeight(0.03);
 					var barImageName = 'bar';
 					var barDistance = 0;
+					if (roomInkFit && textObject.csvSingleLineFlavor) {
+						// Center the divider within a half-line instead of a full line.
+						barHeight = Math.max(1, Math.round(textSize * .5));
+						newLineSpacing = barHeight - textSize;
+					}
 					realTextAlign = textAlign;
 					textAlign = 'left';
 					if (card.version == 'cartoony') {
