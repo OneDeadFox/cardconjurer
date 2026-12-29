@@ -3668,6 +3668,7 @@ function writeText(textObject, targetContext, measurement) {
 		var drawToPrePTCanvas = false;
 		var widestLineWidth = 0;
 		var renderedLines = [];
+		var flavorStartLine = null;
 		var lineInkTop=Infinity,lineInkBottom=-Infinity,lineInkLeft=Infinity,lineInkRight=-Infinity;
 		var wrapEnabled = wrapOffset !== null && collisionFit.regions.length &&
 			!textObject.oneLine && !textObject.vertical && !textObject.arcRadius &&
@@ -3983,6 +3984,7 @@ function writeText(textObject, targetContext, measurement) {
 				} else if (possibleCode.includes('manacolor')) {
 					manaSymbolColor = possibleCode.replace('manacolor', '') || 'white';
 				} else if (possibleCode.includes('fixtextalign')) {
+					if (roomInkFit && textObject.csvSingleLineFlavor && rawText.includes('{flavor}')) flavorStartLine = renderedLines.length;
 					textAlign = realTextAlign;
 				} else if (possibleCode.includes('kerning')) {
 					lineContext.letterSpacing = possibleCode.replace('kerning', '') + 'px';
@@ -4405,6 +4407,7 @@ function writeText(textObject, targetContext, measurement) {
 				// that the final renderer applies.
 				if (measurement) {
 					var measuredHeight = currentY;
+					if (flavorStartLine !== null && renderedLines.length > flavorStartLine + 1) return Math.ceil(textHeight * 2 + 1);
 					if (strictBody&&renderedLines.some(line=>line.right>textWidth+.5))return Math.max(1,Math.ceil(textHeight*2+1));
 					if ((rulesInkFit||roomInkFit) && renderedLines.length) {
 						measuredHeight = Math.max(...renderedLines.map(line => line.bottom)) - Math.min(...renderedLines.map(line => line.top));
@@ -4469,6 +4472,7 @@ function writeText(textObject, targetContext, measurement) {
 						finalHorizontalAdjust = - horizontalAdjustUnit;
 					}
 				}
+				if(flavorStartLine !== null && renderedLines.length > flavorStartLine + 1) collisionFitFailed = true;
 				if(strictBody&&renderedLines.some(line=>line.right+finalHorizontalAdjust+ptShift[0]+permaShift[0]>textWidth+.5)){
 					if(startingTextSize>collisionMinimumTextSize){startingTextSize=Math.max(collisionMinimumTextSize,startingTextSize-1);wrapOffset=null;triedWrapOffsets=[];continue outerloop;}
 					collisionFitFailed=true;
