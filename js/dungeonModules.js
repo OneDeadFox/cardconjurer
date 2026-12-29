@@ -402,6 +402,14 @@
 				text.name=room.name;text.csvFieldLabel=room.name;text.font='mplantin';
 				{
 					text.text=String(fields['ability'+number]||'').trim();
+					delete text.csvSingleLineFlavor;
+					if(index===rows.length-1 && column===numbers.length-1 && text.text){
+						const flavor=String(fields.flavorText||'').replace(/\{(?:lns|line|linenospace)\}/gi,' ').replace(/\s+/g,' ').trim();
+						if(flavor){
+							text.csvSingleLineFlavor=true;
+							text.text+='{flavor}'+flavor;
+						}
+					}
 					if(mapping&&!Object.prototype.hasOwnProperty.call(fields,'ability'+number))warnings.push(room.name+' references Ability '+number+', but that column is not mapped.');
 				}
 				data.text[room.textKey]=text;next.push(room);syncRoom(room,data);
