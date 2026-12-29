@@ -2217,6 +2217,18 @@
 		renderResult.defaultArtistCredit = job.defaultArtistCredit;
 		if (audit) audit.renderResult = renderResult;
 		await applyPreviewToCurrentCard(renderResult, audit);
+		// A saved template can restore its own text after CSV mapping. Check the
+		// live room before the shared preview/export fit and its removal policy.
+		if(card.csvEmbarkLayout && card.dungeonModules?.length){
+			const last=card.dungeonModules[card.dungeonModules.length-1];
+			const field=card.text?.[last.textKey];
+			const flavor=String(renderResult.fields.flavorText||'').replace(/\{(?:lns|line|linenospace)\}/gi,' ').replace(/\s+/g,' ').trim();
+			if(field && flavor && field.text && !field.text.includes('{flavor}')){
+				field.text+='{flavor}'+flavor;
+				field.csvSingleLineFlavor=true;
+				await redrawBatchText();
+			}
+		}
 		if ((renderResult.setSymbolProblem || renderResult.colorIndicatorProblem) && !audit && !isPreview) throw new Error(renderResult.setSymbolProblem || renderResult.colorIndicatorProblem);
 		if (audit) audit.layoutReady = true;
 		// Named template loads do not always use the frame image tracker.
@@ -3229,6 +3241,13 @@
 			var face = requestedFace === 'back' ? 'back' : (result.transform ? 'front' : 'single');
 			var prepared = await prepareBatchCard({result:result},face,null,activeCSVMinimumPt(),true);
 			var renderResult = prepared.renderResult;
+			if(card.csvEmbarkLayout && card.dungeonModules?.length){
+				const last=card.dungeonModules[card.dungeonModules.length-1];
+				const value=card.text?.[last.textKey]?.text||'';
+				renderResult.warnings.push('Final room flavor: '+(value.includes('{flavor}') ? value.split('{flavor}').pop() :
+					renderResult.textFitting.removedFlavor.length ? 'removed during fitting.' :
+					String(renderResult.fields.flavorText||'').trim() ? 'missing from the final room.' : 'no CSV flavor text mapped.'));
+			}
 			window.lastCSVPreview = renderResult;
 			showCSVPreviewStatus(result,renderResult,face,rowIndex);
 		} catch (error) {
