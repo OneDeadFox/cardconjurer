@@ -803,13 +803,20 @@
 	function applyCoreFields(cardData, mapped, warnings) {
 		var fields = mapped.fields;
 
+		// Initiative's only bar is above the rules box. Older packs call it title.
+		var initiative = cardData.version === 'tokenInitiative';
+		if (initiative && cardData.text.title) {
+			cardData.text.type = cardData.text.type || cardData.text.title;
+			cardData.text.type.name = 'Type';
+			delete cardData.text.title;
+		}
 		if (hasOwn(fields, 'name')) {
-			setTextbox(cardData, 'title', fields.name, warnings);
+			setTextbox(cardData, initiative ? 'type' : 'title', fields.name, warnings);
 		}
 		if (hasOwn(fields, 'manaCost')) {
 			setTextbox(cardData, 'mana', fields.manaCost, warnings);
 		}
-		if (isMapped(fields, ['typeLine', 'supertype1', 'supertype2', 'supertype3', 'cardType1', 'cardType2', 'cardType3', 'subtype1', 'subtype2', 'subtype3'])) {
+		if (!initiative && isMapped(fields, ['typeLine', 'supertype1', 'supertype2', 'supertype3', 'cardType1', 'cardType2', 'cardType3', 'subtype1', 'subtype2', 'subtype3'])) {
 			setTextbox(cardData, 'type', assembleTypeLine(fields), warnings);
 		}
 		var takePointLayout = takePointTextFields(cardData,fields);
