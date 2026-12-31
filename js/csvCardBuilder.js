@@ -38,6 +38,12 @@
 
 
 	var frameAliases = {
+		initiative: 'TokenInitiative',
+		initiativetoken: 'TokenInitiative',
+		tokeninitiative: 'TokenInitiative',
+		token: 'TokenRegular-1',
+		tokenregular: 'TokenRegular-1',
+		regulartoken: 'TokenRegular-1',
 		m15: 'M15Regular-1',
 		regular: 'M15Regular-1',
 		regularlands: 'M15Regular-1',
@@ -196,12 +202,40 @@
 		});
 	}
 
+	// Transform selects the CSV face. A token still uses its own artwork and text layout.
+	function tokenPack(pack) {
+		return pack === 'TokenInitiative' || pack === 'TokenRegular-1';
+	}
+
+	function tokenFace(result) {
+		return tokenPack(result.appliedBuiltInLayout) || /^token/i.test(result.card?.version || '');
+	}
+
+	function tokenLayers(pack, fields, layout) {
+		if (pack === 'TokenInitiative') {
+			return [{name:'Initiative Frame', src:'/img/frames/token/initiative/initiative.png'}];
+		}
+		var colors = parseFrameColors(fields.color, fields.colorIdentity, fields.manaCost);
+		var letter = colors.length > 1 ? 'M' : colors[0] || (/artifact/i.test(layout.text.type?.text || '') ? 'A' : 'C');
+		var layers = [{name:'Token Frame',src:'/img/frames/token/regular/' +
+			(letter === 'C' ? 'frameC.png' : 'tokenFrame' + letter + 'Regular.png')}];
+		if (layout.text.pt?.text?.trim()) layers.unshift({name:'Token Power/Toughness',
+			src:'/img/frames/m15/regular/m15PT' + letter + '.png',
+			bounds:{x:0.7573,y:0.8848,width:0.188,height:0.0733}});
+		return layers;
+	}
+
 	async function applyMappedFrame(result) {
+		if (tokenPack(result.appliedBuiltInLayout)) return result.appliedBuiltInLayout;
 		if (result.appliedTemplateName) {
 			if (!result.loadedNamedTemplate) {
 				await restoreCapturedFrames(result.card.frames);
 			}
 			return 'Saved template: ' + result.appliedTemplateName;
+		}
+		if (result.transformFace && tokenFace(result)) {
+			await restoreCapturedFrames(result.card.frames);
+			return 'Captured token';
 		}
 		if (result.transformFace === 'front' || result.transformFace === 'back') {
 			return applyTransformFrame(result);
@@ -944,7 +978,7 @@
 		resolvePrimaryTemplate(mapped.fields);
 		// The production spreadsheet uses Ability 2 for an ordinary modal DFC's back rules,
 		// while custom Stage and Embark layouts retain their numbered ability fields.
-		if (parseBoolean(mapped.fields.transform) && (requestedFramePack(mapped.fields,'modalregular') ||
+		if (parseBoolean(mapped.fields.transform) && (tokenPack(resolveFrameType(mapped.fields.frameType,mapped.fields.frameVariant)) || requestedFramePack(mapped.fields,'modalregular') ||
 			['transform','transformregular','transformregularfront'].some(function (key) {return requestedFramePack(mapped.fields,key);})) &&
 			!String(mapped.fields.altAbility1 || '').trim() && String(mapped.fields.ability2 || '').trim()) {
 			mapped.fields.altAbility1 = mapped.fields.ability2;
@@ -1119,7 +1153,7 @@
 			if (typeof loadFrameLayoutTemplateForPack !== 'function') {
 				throw new Error('Built-in frame layouts are not ready. Reload the Card Creator and try again.');
 			}
-			var config = typeof getFrameTypeConfig === 'function' ? getFrameTypeConfig(resolvedFrameType) : null;
+			var config = tokenPack(resolvedFrameType) ? {group:'Token-2'} : typeof getFrameTypeConfig === 'function' ? getFrameTypeConfig(resolvedFrameType) : null;
 			var layoutLoaded = await loadFrameLayoutTemplateForPack(
 				layoutPackForFrameType(resolvedFrameType),
 				config ? config.group : ''
@@ -1142,6 +1176,8 @@
 			textboxes: result.textboxes || {}
 		};
 		applyCoreFields(selectedLayout, mapped, result.warnings);
+		if (tokenPack(resolvedFrameType)) selectedLayout.frames = tokenLayers(resolvedFrameType, fields, selectedLayout).map(layer =>
+			Object.assign({bounds:{x:0,y:0,width:1,height:1}, opacity:100, masks:[]}, layer));
 		applyCollectorFields(selectedLayout, fields);
 		selectedLayout.csvImport = JSON.parse(JSON.stringify(result.card.csvImport || {}));
 		result.card = selectedLayout;
@@ -1313,7 +1349,7 @@
 			return;
 		}
 		var artStateKeys = ['artX', 'artY', 'artZoom', 'artRotate', 'artSource'];
-		if (!result.transformFace || result.appliedTemplateName) {
+		if (!result.transformFace || result.appliedTemplateName || tokenFace(result)) {
 			artStateKeys.push('artBounds');
 		}
 		artStateKeys.forEach(function (key) {
@@ -1854,7 +1890,7 @@
 	async function applyCSVBackColorIndicator(result) {
 		card.csvTransformBack = result.transformFace === 'back';
 		delete card.csvBackColorIndicator;
-		if (result.transformFace !== 'back') return;
+		if (result.transformFace !== 'back' || tokenFace(result)) return;
 		// Replace any existing stock pip layers on this render copy, not on the saved project.
 		for (var i=card.frames.length-1;i>=0;i--) {
 			if (card.frames[i].csvColorPip || /\/img\/frames\/m15\/ciPips\//i.test(card.frames[i].src || '')) {
@@ -1966,7 +2002,7 @@
 			setInputValue('#text-editor-font-size', card.text[selectedKey].fontSize || 0);
 		}
 
-		if (result.transformFace && !result.appliedTemplateName) {
+		if (result.transformFace && !result.appliedTemplateName && !tokenFace(result)) {
 			applyTransformLayout(result);
 		}
 		try {
