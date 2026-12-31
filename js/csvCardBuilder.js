@@ -215,7 +215,22 @@
 		if (pack === 'TokenInitiative') {
 			return [{name:'Initiative Frame', src:'/img/frames/token/initiative/initiative.png'}];
 		}
+		// Keep identity order intact even if Color Bucket says Multicolor.
 		var colors = parseFrameColors(fields.color, fields.colorIdentity, fields.manaCost);
+		if (colors.length === 2) {
+			// The first layer in the array paints last. Mask both halves so
+			// transparent rules panels aren't double-composited on the right.
+			var split = colors.map(function (letter, index) {
+				var side = index ? 'Right' : 'Left';
+				return {name:'Token Frame (' + side + ')',
+					src:'/img/frames/token/regular/tokenFrame' + letter + 'Regular.png',
+					masks:[{name:side+' Half',src:'/img/frames/mask'+side+'Half.png'}]};
+			});
+			if (layout.text.pt?.text?.trim()) split.unshift({name:'Token Power/Toughness',
+				src:'/img/frames/m15/regular/m15PT' + colors[1] + '.png',
+				bounds:{x:0.7573,y:0.8848,width:0.188,height:0.0733}});
+			return split;
+		}
 		var letter = colors.length > 1 ? 'M' : colors[0] || (/artifact/i.test(layout.text.type?.text || '') ? 'A' : 'C');
 		var layers = [{name:'Token Frame',src:'/img/frames/token/regular/' +
 			(letter === 'C' ? 'frameC.png' : 'tokenFrame' + letter + 'Regular.png')}];
@@ -985,7 +1000,9 @@
 		resolvePrimaryTemplate(mapped.fields);
 		// The production spreadsheet uses Ability 2 for an ordinary modal DFC's back rules,
 		// while custom Stage and Embark layouts retain their numbered ability fields.
-		if (parseBoolean(mapped.fields.transform) && (tokenPack(resolveFrameType(mapped.fields.frameType,mapped.fields.frameVariant)) || requestedFramePack(mapped.fields,'modalregular') ||
+		if (parseBoolean(mapped.fields.transform) && (tokenPack(resolveFrameType(mapped.fields.frameType,mapped.fields.frameVariant)) ||
+			(!mapped.fields.template && !mapped.fields.frameType && /^token/i.test(templateCard?.version || '')) ||
+			requestedFramePack(mapped.fields,'modalregular') ||
 			['transform','transformregular','transformregularfront'].some(function (key) {return requestedFramePack(mapped.fields,key);})) &&
 			!String(mapped.fields.altAbility1 || '').trim() && String(mapped.fields.ability2 || '').trim()) {
 			mapped.fields.altAbility1 = mapped.fields.ability2;
@@ -1121,6 +1138,17 @@
 		}
 
 		var selectedTemplate = cloneSerializableCard(namedTemplateCache[cacheKey]);
+		// Custom reference projects use the token layout but have arbitrary project names.
+		if (/^token/i.test(selectedTemplate.version || '') && result.transformFace && selectedTemplate.text?.rules) {
+			var back = result.sourceResult.alternateFields || {};
+			if (!String(back.ability1 || '').trim() && result.sourceResult.fields.ability2?.trim()) {
+				if (result.transformFace === 'back') result.fields.ability1 = result.sourceResult.fields.ability2;
+				else delete result.fields.ability2;
+			}
+			// Empty mapped columns must not erase a saved reminder card's own rules.
+			if (result.transformFace === 'back' && !assembleRules(result.fields,false).trim() && selectedTemplate.text.rules.text)
+				result.fields.ability1 = selectedTemplate.text.rules.text;
+		}
 		var mapped = {
 			fields: result.fields,
 			textboxes: result.textboxes || {}
@@ -1365,6 +1393,26 @@
 			}
 		});
 
+		// A token reference back may be supplied as "Bosses.png" or "025 Bosses.png".
+		// Do not reuse the primary face's artwork when the alternate column is empty.
+		if (result.transformFace === 'back' && tokenFace(result) && artDirectoryHandle &&
+			!result.fields.artFile?.trim() && !result.fields.artUrl?.trim() &&
+			(!result.card.artSource || result.card.artSource.endsWith('/blank.png'))) {
+			var name = String(result.fields.name || '').trim();
+			var id = String(result.fields.cardId || '').trim();
+			if (name && name !== result.sourceResult.fields.name && !/[\\/]/.test(name+id)) {
+				for (var candidate of id ? [id+' '+name, name] : [name]) {
+					try {
+						var match = await getSelectedArtFile(candidate);
+						result.fields.artFile = match.name;
+						break;
+					} catch (error) {
+						if (error.name !== 'NotFoundError') throw error;
+					}
+				}
+			}
+			if (!result.fields.artFile?.trim()) result.warnings.push('No token back artwork found. Set Alt Art File to the exact filename.');
+		}
 		var resolvedArt = await resolveMappedArt(result.fields, result.card.artSource);
 		var nextObjectUrl = resolvedArt.objectUrl ? resolvedArt.source : '';
 		try {
@@ -1897,7 +1945,11 @@
 	async function applyCSVBackColorIndicator(result) {
 		card.csvTransformBack = result.transformFace === 'back';
 		delete card.csvBackColorIndicator;
-		if (result.transformFace !== 'back' || tokenFace(result)) return;
+		if (result.transformFace !== 'back') return;
+		if (tokenFace(result)) {
+			result.colorIndicatorStatus = 'Not applicable — token back uses its own frame.';
+			return;
+		}
 		// Replace any existing stock pip layers on this render copy, not on the saved project.
 		for (var i=card.frames.length-1;i>=0;i--) {
 			if (card.frames[i].csvColorPip || /\/img\/frames\/m15\/ciPips\//i.test(card.frames[i].src || '')) {
