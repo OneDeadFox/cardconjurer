@@ -244,6 +244,7 @@
 		alternatetypeline: 'field:altTypeLine',
 		alternatetype: 'field:altTypeLine',
 		alternatecreaturetype: 'field:altTypeLine',
+		altability: 'field:altAbility1',
 		altability1: 'field:altAbility1',
 		altability2: 'field:altAbility2',
 		altability3: 'field:altAbility3',
@@ -448,6 +449,12 @@
 	function stockTemplate(value) {
 		var key = String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
 		var aliases = {
+			initiative: {frameType:'Initiative'},
+			initiativetoken: {frameType:'Initiative'},
+			tokeninitiative: {frameType:'Initiative'},
+			token: {frameType:'Token Regular'},
+			tokenregular: {frameType:'Token Regular'},
+			regulartoken: {frameType:'Token Regular'},
 			regular: {frameType:'Regular'},
 			regularlands: {frameType:'Regular Lands'},
 			landregular: {frameType:'Regular Lands'},
