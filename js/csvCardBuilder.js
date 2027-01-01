@@ -1281,11 +1281,17 @@
 		}
 
 		var requestedName = parts[parts.length - 1];
-		var candidateNames = [requestedName];
-		if (!/\.[a-z0-9]+$/i.test(requestedName)) {
-			['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.svg'].forEach(function (extension) {
-				candidateNames.push(requestedName + extension);
-			});
+		// A caption ending in punctuation (e.g. "Boss Rules Cont.") may
+		// produce either Cont.png or Cont..png. Avoid invalid trailing dots.
+		var stem = requestedName.replace(/[. ]+$/, '');
+		if (!stem) throw new Error('Invalid artwork filename.');
+		var candidateNames = [stem];
+		if (!/\.[a-z0-9]+$/i.test(stem)) {
+			for (var base of new Set([stem, requestedName])) {
+				for (var extension of ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.svg']) {
+					candidateNames.push(base + extension);
+				}
+			}
 		}
 
 		var lastError = null;
